@@ -167,6 +167,15 @@
   .g-node.done{border-color:var(--ok);background:rgba(22,163,74,.10)}
   .g-node.done .tick{color:var(--ok);font-weight:700}
   .g-arrow{color:var(--muted);font-size:13px}
+  /* 论文合并页：左侧引导侧边栏 + 右侧双引擎 */
+  .thesis-layout{display:flex;gap:18px;align-items:flex-start}
+  .guide-rail{width:330px;flex-shrink:0;position:sticky;top:88px;max-height:calc(100vh - 108px);overflow:auto;padding-right:2px}
+  .thesis-main{flex:1;min-width:0}
+  .guide-card{margin-bottom:0}
+  .gd-progress{font-size:12px;color:var(--muted);margin-top:10px}
+  .gd-detail-card{border-top:1px solid var(--border);margin-top:14px;padding-top:14px}
+  .gd-detail-card .md{font-size:12.5px}
+  @media(max-width:920px){.thesis-layout{flex-direction:column}.guide-rail{width:100%;position:static;max-height:none;padding-right:0}}
   /* ---------- 流程中心（BPM） ---------- */
   .bpm-tabs{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0 0}
   .bpm-tab{background:var(--panel2);border:1px solid var(--border);color:var(--muted);border-radius:8px;padding:6px 12px;font-size:12.5px;cursor:pointer;transition:.15s}
@@ -268,8 +277,7 @@
     <div class="brand">破晓<small>科研工作台 · v__APP_VERSION__</small></div>
     <nav class="nav" id="nav">
       <button data-tab="workbench" class="active">工作台</button>
-      <button data-tab="guide">论文十步走</button>
-      <button data-tab="paperfull">论文全流程</button>
+      <button data-tab="thesis">论文</button>
       <button data-tab="chat">智能对话</button>
       <div class="nav-group">
         <button class="nav-head">📚 文献与精读<span class="caret">▾</span></button>
@@ -1231,18 +1239,64 @@
       </div>
     </section>
 
-    <!-- 论文引导（小白流程） -->
-    <section data-pane="paperfull" class="hidden">
-      <div class="card">
-        <h3 style="margin-top:0">论文全流程 <span style="font-weight:400;color:var(--muted);font-size:12px">（苏格拉底问询 → 实验方案 → 生成脚本 → 本地训练 → 分析 → 论文初稿 → 模拟盲审 → 修改迭代 → 终稿导出）</span></h3>
-        <div class="row">
-          <div style="flex:3"><label>论文题目</label><input id="pf-topic" placeholder="面向双层AI信任机制的无人机自组网入侵检测与决策可信度监控方法"></div>
-          <div style="flex:0"><label>&nbsp;</label><button class="run" id="pf-run">▶ 启动全流程</button></div>
-          <div style="flex:0"><label>&nbsp;</label><button class="run ghost" id="pf-refresh">刷新状态</button></div>
+    <!-- 论文：十步走 + 全流程 + 论文引导侧边栏（合并页） -->
+    <section data-pane="thesis" class="hidden">
+      <div class="thesis-layout">
+        <!-- 论文引导 侧边栏（始终可见） -->
+        <aside class="guide-rail">
+          <div class="card guide-card">
+            <h3 style="margin-top:0">论文引导 · 十步走</h3>
+            <p class="chat-hint">第一次写论文？按流程图一步步来。点任意节点看引导，完成后打勾，进度自动保存。</p>
+            <div class="g-flow" id="gd-flow"></div>
+            <div class="gd-progress" id="gd-progress"></div>
+            <div id="gd-detail-card" class="hidden gd-detail-card">
+              <h4 id="gd-detail-title" style="margin:0 0 8px;color:var(--accent2);font-size:14px"></h4>
+              <div class="md" id="gd-detail"></div>
+              <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px">
+                <button class="run" id="gd-goto">去完成 →</button>
+                <button class="run ghost" id="gd-done">标记这一步完成</button>
+                <span class="status" id="gd-status"></span>
+              </div>
+            </div>
+            <button class="run ghost" id="gd-reset" style="margin-top:12px">重置全部进度</button>
+          </div>
+        </aside>
+        <!-- 主区：两个引擎 -->
+        <div class="thesis-main">
+          <div class="card">
+            <h3 style="margin-top:0">⚡ 论文十步走 · 一键全流程 <span style="font-weight:400;color:var(--muted);font-size:12px">（自动跑完「交给人工审核之前」的全部：①定方向 →②文献调研 →③创新点/可行性 →④苏格拉底问询定题 →⑤提交人工审核。<b>只有经过苏格拉底问询并逐条回应的题目才合格</b>，合格后才送审）</span></h3>
+            <div class="row">
+              <div style="flex:2"><label>简历 / 方向描述（可选；≥20 字时由 AI 自动定方向）</label>
+                <textarea id="pl-resume" style="min-height:70px" placeholder="粘贴个人简历、擅长技术、想做的方向；留空则沿用「科研画像」里已保存的方向"></textarea></div>
+              <div><label>检索式（可选）</label><input id="pl-query" placeholder="留空则用最终方向检索"></div>
+            </div>
+            <div class="row">
+              <div><label>文献源</label><input id="pl-sources" value="arxiv,openalex,crossref,s2"></div>
+              <div><label>每源上限</label><input id="pl-limit" type="number" value="20"></div>
+              <div><label>收录篇数</label><input id="pl-collect" type="number" value="30"></div>
+              <div><label>精读篇数</label><input id="pl-digest" type="number" value="3"></div>
+            </div>
+            <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+              <button class="run" id="pl-run">⚡ 一键全流程</button>
+              <button class="run ghost" id="pl-resume-btn" style="margin-top:0">继续全流程（断点续跑）</button>
+              <button class="run ghost" id="pl-soc" style="margin-top:0">苏格拉底问询 + 定题</button>
+              <button class="run ghost" id="pl-reset" style="margin-top:0">重置全流程</button>
+            </div>
+            <span class="status" id="pl-status"></span>
+            <div class="out hidden" id="pl-out"><div class="md" id="pl-md"></div></div>
+          </div>
+          <div class="card">
+            <h3 style="margin-top:0">论文全流程 <span style="font-weight:400;color:var(--muted);font-size:12px">（选题合格后继续：问询 → 实验方案 → 生成脚本 → 本机训练 → 分析 → 论文初稿 → 模拟盲审 → 修改迭代 → 终稿导出）</span></h3>
+            <div class="row">
+              <div style="flex:3"><label>论文题目</label><input id="pf-topic" placeholder="面向双层AI信任机制的无人机自组网入侵检测与决策可信度监控方法"></div>
+              <div style="flex:0"><label>&nbsp;</label><button class="run" id="pf-run">▶ 启动全流程</button></div>
+              <div style="flex:0"><label>&nbsp;</label><button class="run ghost" id="pf-refresh">刷新状态</button></div>
+            </div>
+            <p class="chat-hint">实验将在本机真实执行（numpy/scikit-learn，3 个随机种子）；论文中的数字只允许来自 results.json；盲审 3 位审稿人，达标 ≥7.5 分或达轮次上限出终稿。全过程约 20–40 分钟，可随时点「刷新状态」。</p>
+            <div id="pf-stages" style="margin-top:10px"></div>
+            <div id="pf-report" class="md" style="margin-top:10px"></div>
+          </div>
         </div>
-        <p class="chat-hint">实验将在本机真实执行（numpy/scikit-learn，3 个随机种子）；论文中的数字只允许来自 results.json；盲审 3 位审稿人，达标 ≥7.5 分或达轮次上限出终稿。全过程约 20–40 分钟，可随时点「刷新状态」。</p>
-        <div id="pf-stages" style="margin-top:10px"></div>
-        <div id="pf-report" class="md" style="margin-top:10px"></div>
       </div>
     </section>
     <section data-pane="workbench" class="hidden">
@@ -1250,8 +1304,7 @@
       <div class="card" id="wb-quick">
         <h3 style="margin-top:0">常用功能</h3>
         <div class="bpm-acts" style="flex-wrap:wrap">
-          <button class="run" data-goto="guide">论文十步走</button>
-          <button class="run ghost" data-goto="paperfull">论文全流程</button>
+          <button class="run" data-goto="thesis">论文（十步走 + 全流程）</button>
           <button class="run ghost" data-goto="search">文献检索</button>
           <button class="run ghost" data-goto="reflib">文献库</button>
           <button class="run ghost" data-goto="bpm">流程中心</button>
@@ -1261,47 +1314,7 @@
       </div>
       <div class="card" id="wb-stages"><h3 style="margin-top:0">进行中的流程</h3><p class="chat-hint">加载中…</p></div>
     </section>
-    <section data-pane="guide" class="hidden">
-      <div class="card">
-        <h3 style="margin-top:0">⚡ 一键全流程 <span style="font-weight:400;color:var(--muted);font-size:12px">（自动跑完「交给人工审核之前」的全部内容：①定方向 →②文献调研 →③创新点/可行性 →④苏格拉底问询定题 →⑤提交人工审核。<b>只有经过苏格拉底问询并逐条回应的题目才合格</b>，合格后才送审）</span></h3>
-        <div class="row">
-          <div style="flex:2"><label>简历 / 方向描述（可选；≥20 字时由 AI 自动定方向）</label>
-            <textarea id="pl-resume" style="min-height:70px" placeholder="粘贴个人简历、擅长技术、想做的方向；留空则沿用「科研画像」里已保存的方向"></textarea></div>
-          <div><label>检索式（可选）</label><input id="pl-query" placeholder="留空则用最终方向检索"></div>
-        </div>
-        <div class="row">
-          <div><label>文献源</label><input id="pl-sources" value="arxiv,openalex,crossref,s2"></div>
-          <div><label>每源上限</label><input id="pl-limit" type="number" value="20"></div>
-          <div><label>收录篇数</label><input id="pl-collect" type="number" value="30"></div>
-          <div><label>精读篇数</label><input id="pl-digest" type="number" value="3"></div>
-        </div>
-        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-          <button class="run" id="pl-run">⚡ 一键全流程</button>
-          <button class="run ghost" id="pl-resume-btn" style="margin-top:0">继续全流程（断点续跑）</button>
-          <button class="run ghost" id="pl-soc" style="margin-top:0">苏格拉底问询 + 定题</button>
-          <button class="run ghost" id="pl-reset" style="margin-top:0">重置全流程</button>
-        </div>
-        <span class="status" id="pl-status"></span>
-        <div class="out hidden" id="pl-out"><div class="md" id="pl-md"></div></div>
-      </div>
-      <div class="card">
-        <h3 style="margin-top:0">论文引导 · 十步走 <span style="font-weight:400;color:var(--muted);font-size:12px">（第一次写论文？按流程图一步步来；点任意节点查看引导，完成后打勾，进度自动保存。上方「一键全流程」会自动勾选 ①–④ 步）</span></h3>
-        <div class="g-flow" id="gd-flow"></div>
-        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:14px">
-          <span class="status" id="gd-progress"></span>
-          <button class="run ghost" id="gd-reset" style="margin-top:0">重置全部进度</button>
-        </div>
-      </div>
-      <div class="card hidden" id="gd-detail-card">
-        <h3 style="margin-top:0" id="gd-detail-title"></h3>
-        <div class="md" id="gd-detail"></div>
-        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-          <button class="run" id="gd-goto">去完成 →</button>
-          <button class="run ghost" id="gd-done">标记这一步完成</button>
-          <span class="status" id="gd-status"></span>
-        </div>
-      </div>
-    </section>
+    <!-- 论文十步走 + 论文全流程 已合并到上方 thesis pane -->
 
     <!-- 论文精读 -->
     <section data-pane="digest" class="hidden">

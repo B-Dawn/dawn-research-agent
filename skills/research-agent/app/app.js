@@ -193,8 +193,9 @@ async function doLogout() {
 const TITLES = {
   workbench: ["工作台", "总览：待办、流程进度、十步走与全流程状态。"],
   chat: ["智能对话", "自然语言操作入口：检索、矩阵、选刊、多步任务与审批查询。"],
-  paperfull: ["论文全流程", "从题目到终稿：问询→实验（本机真实训练）→论文→盲审→修改→终稿。"],
-  guide: ["论文十步走", "按十个阶段推进论文：每个阶段说明目标、操作方式与交付物，进度自动保存。"],
+  thesis: ["论文", "从定方向到终稿：左侧「论文引导」十步走，右上「论文十步走·一键全流程」，右下「论文全流程」（本机真实训练→盲审→终稿）。"],
+  paperfull: ["论文全流程", "（已合并到「论文」）从题目到终稿：问询→实验（本机真实训练）→论文→盲审→修改→终稿。"],
+  guide: ["论文十步走", "（已合并到「论文」）按十个阶段推进论文，进度自动保存。"],
   bpm: ["流程中心", "审批流转：流程定义、发起、待办办理（通过/驳回/转办/委派/加签/抄送）与流程跟踪。"],
   team: ["协作中心", "成员档案与任务板分工；合作邀请在「合作对接」，共同写论文去「论文协作」。"],
   collab: ["合作对接", "向系统内其他注册用户发起合作邀请；接受后互为合作者，再到「论文协作」授权共同写作。"],
@@ -220,6 +221,7 @@ const TITLES = {
   settings: ["设置", "个人信息、技能中心与账户管理；登录/注册入口在左侧栏底部。"],
 };
 function switchTab(tab) {
+  if (tab === "guide" || tab === "paperfull") tab = "thesis";  // 论文十步走 + 论文全流程 已合并为「论文」
   if (!tab || !TITLES[tab]) return;  // 分组标题按钮等无 data-tab 的直接忽略
   document.querySelectorAll(".nav button").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
   document.querySelectorAll("[data-pane]").forEach(p => p.classList.toggle("hidden", p.dataset.pane !== tab));
@@ -235,8 +237,7 @@ function switchTab(tab) {
   if (tab === "format") { loadFtPapers(); loadFtTemplate(); }
   if (tab === "memory") { loadMems(); }
   if (tab === "mypaper") { loadMyPapers(); loadDpPapers(); }
-  if (tab === "guide") { bootGuide(); plLoadState(); }
-  if (tab === "paperfull") { pfBoot(); }
+  if (tab === "thesis") { bootGuide(); plLoadState(); pfBoot(); }
   if (tab === "workbench") { bootWorkbench(); }
   if (tab === "bpm") { bpmBoot(); }
   if (tab === "chat") { refreshChatSelectors(); refreshChatModelBadge(); }
@@ -303,7 +304,7 @@ function addAgent(md) {
 // ---------------- 对话联动：module → 平台功能映射 ----------------
 const MODULE_INFO = {
   memory:   { tab: "memory",   label: "长期记忆",     icon: "🧠", changed: true },
-  workflow: { tab: "guide",    label: "论文十步走",   icon: "🧭", changed: true },
+  workflow: { tab: "thesis",   label: "论文",          icon: "🧭", changed: true },
   bpm:      { tab: "bpm",      label: "流程中心",     icon: "🔀", changed: true },
   mypaper:  { tab: "mypaper",  label: "我的论文",     icon: "📄" },
   journal:  { tab: "journal",  label: "选刊",         icon: "📮" },
@@ -343,16 +344,16 @@ function renderChatActions(module) {
     parts.push('<button class="chat-act-btn ghost" onclick="switchTab(\'journal\')">📮 选刊</button>');
     parts.push('<button class="chat-act-btn ghost" onclick="switchTab(\'recommend\')">🎯 方向推荐</button>');
     parts.push('<button class="chat-act-btn ghost" onclick="switchTab(\'memory\')">🧠 记住结论</button>');
-    parts.push('<button class="chat-act-btn ghost" onclick="switchTab(\'guide\')">⚡ 一键全流程</button>');
+    parts.push('<button class="chat-act-btn ghost" onclick="switchTab(\'thesis\')">⚡ 一键全流程</button>');
   }
   // 流程/全流程类回复：给一键续跑入口
   if (module === "workflow" || module === "bpm") {
-    parts.push('<button class="chat-act-btn ghost" onclick="switchTab(\'guide\')">⚡ 一键全流程</button>');
+    parts.push('<button class="chat-act-btn ghost" onclick="switchTab(\'thesis\')">⚡ 一键全流程</button>');
   }
   // 智能体回复：给工具清单入口，方便了解能力边界
   if (module === "agent" || module === "ask") {
     parts.push('<button class="chat-act-btn ghost" onclick="chatQuick(\'你会什么\')">🧰 我会什么</button>');
-    parts.push('<button class="chat-act-btn ghost" onclick="switchTab(\'guide\')">⚡ 一键全流程</button>');
+    parts.push('<button class="chat-act-btn ghost" onclick="switchTab(\'thesis\')">⚡ 一键全流程</button>');
   }
   return '<div class="chat-actions">' + parts.join("") + '</div>';
 }
@@ -3063,7 +3064,7 @@ async function bootWorkbench(force) {
       '<div style="display:flex;gap:10px;flex-wrap:wrap">' +
       card("我的待办", d.bpm_todo || 0, "流程中心处理") +
       card("进行中流程", d.bpm_running || 0, "我发起的") +
-      card("论文十步走", (g.done || 0) + " / 10", "已完成的阶段") +
+      card("论文引导", (g.done || 0) + " / 10", "已完成的阶段") +
       card("全流程环节", d.pipeline_done + " / " + d.pipeline_total, "选题全流程") +
       card("论文盲审轮次", d.pf_round || 0, d.pf_done ? "已达标" : (d.pf_round ? "迭代中" : "未开始")) +
       "</div>";
@@ -3077,6 +3078,6 @@ async function bootWorkbench(force) {
       ? '<table class="tbl"><tr><th>环节</th><th>状态</th><th>说明</th></tr>' +
         rows.map(x => "<tr><td>" + esc(x[0]) + "</td><td>" + esc(icon[x[1]] || x[1]) +
           "</td><td>" + esc(x[2]) + "</td></tr>").join("") + "</table>"
-      : '<p class="chat-hint">暂无进行中的流程。从「论文十步走」或「论文全流程」开始。</p>';
+      : '<p class="chat-hint">暂无进行中的流程。从「论文」开始（左侧引导十步走，右侧一键全流程 / 论文全流程）。</p>';
   }
 }
