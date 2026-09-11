@@ -1261,14 +1261,22 @@
             <button class="run ghost" id="gd-reset" style="margin-top:12px">重置全部进度</button>
           </div>
         </aside>
-        <!-- 主区：两个引擎 -->
+        <!-- 主区：统一论文全流程引擎 -->
         <div class="thesis-main">
           <div class="card">
-            <h3 style="margin-top:0">⚡ 论文十步走 · 一键全流程 <span style="font-weight:400;color:var(--muted);font-size:12px">（自动跑完「交给人工审核之前」的全部：①定方向 →②文献调研 →③创新点/可行性 →④苏格拉底问询定题 →⑤提交人工审核。<b>只有经过苏格拉底问询并逐条回应的题目才合格</b>，合格后才送审）</span></h3>
+            <h3 style="margin-top:0">⚡ 论文全流程 · 一键贯通 <span style="font-weight:400;color:var(--muted);font-size:12px">（一条流水线跑到底：定方向/定题 → 文献调研·收录·对比矩阵 → 苏格拉底问询定题 →（可选人工审批）→ 实验方案·脚本·本机真实训练 → 论文初稿 → 模拟盲审·修改迭代 → 查重改写 → Word 终稿自动存入「我的论文」）</span></h3>
             <div class="row">
-              <div style="flex:2"><label>简历 / 方向描述（可选；≥20 字时由 AI 自动定方向）</label>
-                <textarea id="pl-resume" style="min-height:70px" placeholder="粘贴个人简历、擅长技术、想做的方向；留空则沿用「科研画像」里已保存的方向"></textarea></div>
-              <div><label>检索式（可选）</label><input id="pl-query" placeholder="留空则用最终方向检索"></div>
+              <div style="flex:2"><label>论文题目（可选；填了就以该题目直接跑，留空则自动定方向并生成合格题目）</label>
+                <input id="pf-topic" placeholder="如：UAVIDS-2025基准修正：数据泄漏识别与检测方法再评估"></div>
+              <div><label>检索式（可选）</label><input id="pl-query" placeholder="留空则用题目/方向检索"></div>
+            </div>
+            <div class="row">
+              <div style="flex:2"><label>简历 / 方向描述（可选；仅在留空题目时用于 AI 定方向）</label>
+                <textarea id="pl-resume" style="min-height:56px" placeholder="粘贴个人简历、擅长技术、想做的方向；留空则沿用「科研画像」里已保存的方向"></textarea></div>
+              <div style="display:flex;flex-direction:column;justify-content:flex-end;padding-bottom:6px">
+                <label style="font-size:13px"><input type="checkbox" id="pl-need-review"> 题目合格后提交人工审批</label>
+                <p class="chat-hint" style="margin:4px 0 0">默认不送审、自动继续；需要走审批时再勾选。</p>
+              </div>
             </div>
             <div class="row">
               <div><label>文献源</label><input id="pl-sources" value="arxiv,openalex,crossref,s2"></div>
@@ -1277,22 +1285,14 @@
               <div><label>精读篇数</label><input id="pl-digest" type="number" value="3"></div>
             </div>
             <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-              <button class="run" id="pl-run">⚡ 一键全流程</button>
+              <button class="run" id="pl-run">⚡ 一键全流程（贯通终稿入库）</button>
               <button class="run ghost" id="pl-resume-btn" style="margin-top:0">继续全流程（断点续跑）</button>
-              <button class="run ghost" id="pl-soc" style="margin-top:0">苏格拉底问询 + 定题</button>
+              <button class="run ghost" id="pf-refresh" style="margin-top:0">刷新状态</button>
               <button class="run ghost" id="pl-reset" style="margin-top:0">重置全流程</button>
             </div>
             <span class="status" id="pl-status"></span>
+            <p class="chat-hint">实验在本机真实执行（numpy/scikit-learn，3 个随机种子），论文数字只允许来自 results.json；盲审 3 位审稿人，达标 ≥7.5 或达轮次上限后进入查重与终稿；查重与调研语料（文献库）比对，高重合段落自动改写；终稿 Word 自动存入「我的论文」。全过程约 20–40 分钟，后台执行，可随时离开页面。</p>
             <div class="out hidden" id="pl-out"><div class="md" id="pl-md"></div></div>
-          </div>
-          <div class="card">
-            <h3 style="margin-top:0">论文全流程 <span style="font-weight:400;color:var(--muted);font-size:12px">（选题合格后继续：问询 → 实验方案 → 生成脚本 → 本机训练 → 分析 → 论文初稿 → 模拟盲审 → 修改迭代 → 终稿导出）</span></h3>
-            <div class="row">
-              <div style="flex:3"><label>论文题目</label><input id="pf-topic" placeholder="面向双层AI信任机制的无人机自组网入侵检测与决策可信度监控方法"></div>
-              <div style="flex:0"><label>&nbsp;</label><button class="run" id="pf-run">▶ 启动全流程</button></div>
-              <div style="flex:0"><label>&nbsp;</label><button class="run ghost" id="pf-refresh">刷新状态</button></div>
-            </div>
-            <p class="chat-hint">实验将在本机真实执行（numpy/scikit-learn，3 个随机种子）；论文中的数字只允许来自 results.json；盲审 3 位审稿人，达标 ≥7.5 分或达轮次上限出终稿。全过程约 20–40 分钟，可随时点「刷新状态」。</p>
             <div id="pf-stages" style="margin-top:10px"></div>
             <div id="pf-report" class="md" style="margin-top:10px"></div>
           </div>

@@ -193,7 +193,7 @@ async function doLogout() {
 const TITLES = {
   workbench: ["工作台", "总览：待办、流程进度、十步走与全流程状态。"],
   chat: ["智能对话", "自然语言操作入口：检索、矩阵、选刊、多步任务与审批查询。"],
-  thesis: ["论文", "从定方向到终稿：左侧「论文引导」十步走，右上「论文十步走·一键全流程」，右下「论文全流程」（本机真实训练→盲审→终稿）。"],
+  thesis: ["论文", "一条流水线跑到底：定方向/定题 → 文献调研 → 问询定题 →（可选审批）→ 本机真实实验 → 论文 → 盲审修改 → 查重 → Word 终稿入库。左侧附「论文引导」十步走。"],
   paperfull: ["论文全流程", "（已合并到「论文」）从题目到终稿：问询→实验（本机真实训练）→论文→盲审→修改→终稿。"],
   guide: ["论文十步走", "（已合并到「论文」）按十个阶段推进论文，进度自动保存。"],
   bpm: ["流程中心", "审批流转：流程定义、发起、待办办理（通过/驳回/转办/委派/加签/抄送）与流程跟踪。"],
@@ -945,10 +945,17 @@ async function plLoadState() {
     '<h4>环节明细</h4>' + plRenderStages((r.state || {}).stages);
 }
 async function plRun(opts, label) {
-  setStatus("pl-status", (label || "全流程") + " 执行中…（含联网检索与 AI 调用，可能需要 1–3 分钟）");
+  setStatus("pl-status", (label || "全流程") + " 启动中…");
   const r = await post("pipeline", Object.assign({ action: "run" }, opts || {}));
   if (!r || !r.ok) { setStatus("pl-status", (r && r.error) || "执行失败", "err"); return; }
   $("pl-out").classList.remove("hidden");
+  if (r.started) {
+    // 贯通模式：后台线程执行，前端轮询
+    setStatus("pl-status", r.note || "已在后台启动，页面每 20 秒自动刷新进度", "ok");
+    $("pl-md").innerHTML = '<p class="chat-hint">⏳ 全流程后台执行中：选题 → 文献调研 → 问询定题 →（可选审批）→ 实验（本机真实训练）→ 论文 → 盲审修改 → 查重 → Word 终稿入库。页面每 20 秒自动刷新进度，可随时离开。</p>';
+    plLoadState(); pfRefresh();
+    return;
+  }
   $("pl-md").innerHTML = renderMarkdown(r.report_md || "") +
     '<h4>环节明细</h4>' + plRenderStages((r.state || {}).stages);
   const st = (r.state || {}).stages || [];
@@ -963,19 +970,23 @@ async function plRun(opts, label) {
   if (r.guide_steps) { _gdDone = r.guide_steps; renderGuide(); }
 }
 $("pl-run").addEventListener("click", () => plRun({
+  full: true,
+  topic: (($("pf-topic") || {}).value || "").trim(),
   resume_text: $("pl-resume").value.trim(), query: $("pl-query").value.trim(),
   sources: $("pl-sources").value.trim(), limit: +$("pl-limit").value || 20,
   collect_n: +$("pl-collect").value || 30, digest_n: +$("pl-digest").value || 3,
-  force: true }, "一键全流程"));
-$("pl-resume-btn").addEventListener("click", () => plRun({}, "继续全流程"));
-$("pl-soc").addEventListener("click", () => plRun({ only: ["socratic", "topic", "review"], force: true },
-  "苏格拉底问询 + 定题"));
+  auto_review: !!($("pl-need-review") || {}).checked,
+  force: true }, "一键全流程（贯通终稿入库）"));
+$("pl-resume-btn").addEventListener("click", () => plRun({ full: true }, "继续全流程"));
 $("pl-reset").addEventListener("click", async () => {
-  if (!confirm("确认重置全流程状态？（不删除已收录的文献与流程实例）")) return;
+  if (!confirm("确认重置全流程状态？（不删除已收录的文献、已生成的产物与流程实例）")) return;
   const r = await post("pipeline", { action: "reset" });
+  await post("paperflow", { action: "reset" });
   if (!r || !r.ok) { setStatus("pl-status", (r && r.error) || "重置失败", "err"); return; }
   $("pl-out").classList.add("hidden");
   $("pl-md").innerHTML = "";
+  if ($("pf-stages")) $("pf-stages").innerHTML = "";
+  if ($("pf-report")) $("pf-report").innerHTML = "";
   setStatus("pl-status", "已重置，可重新一键全流程", "ok");
 });
 
@@ -3004,7 +3015,8 @@ function pfIcon(st) {
 }
 async function pfBoot() {
   await pfRefresh();
-  if (!_pfTimer) _pfTimer = setInterval(pfRefresh, 20000);   // 全流程耗时长，自动轮询
+  plLoadState();
+  if (!_pfTimer) _pfTimer = setInterval(() => { pfRefresh(); plLoadState(); }, 20000);   // 全流程耗时长，自动轮询
 }
 async function pfRefresh() {
   const r = await post("paperflow", { action: "status" });
@@ -3078,6 +3090,6 @@ async function bootWorkbench(force) {
       ? '<table class="tbl"><tr><th>环节</th><th>状态</th><th>说明</th></tr>' +
         rows.map(x => "<tr><td>" + esc(x[0]) + "</td><td>" + esc(icon[x[1]] || x[1]) +
           "</td><td>" + esc(x[2]) + "</td></tr>").join("") + "</table>"
-      : '<p class="chat-hint">暂无进行中的流程。从「论文」开始（左侧引导十步走，右侧一键全流程 / 论文全流程）。</p>';
+      : '<p class="chat-hint">暂无进行中的流程。从「论文」页一键贯通全流程（选题 → 实验 → 论文 → 查重 → Word 入库）。</p>';
   }
 }

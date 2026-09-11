@@ -1,17 +1,21 @@
 # -*- coding: utf-8 -*-
 """paperflow —— 论文全流程编排（题目定稿之后）：
 苏格拉底问询 → 实验方案 → 生成实验脚本 → 本地训练 → 结果分析
-→ 论文分节生成 → 模拟盲审 → 按意见修改（多轮）→ 终稿导出。
+→ 论文分节生成 → 模拟盲审 → 按意见修改（多轮）→ 查重修订 → 终稿导出 → 存入「我的论文」。
 
 设计要点：
 - 实验**必须真实执行**（本地 Python + sklearn/numpy），论文中的数字只允许来自 results.json；
-- AI 生成的实验脚本必须通过语法检查与试运行，失败自动回退到内置确定性实验脚本（系统兜底）；
+- 实验方案 / 脚本 / 论文章节均**随题目自适应**（不预设特定技术路线）；
+- AI 生成的实验脚本必须通过语法检查与试运行，失败自动回退到内置确定性实验脚本（按题目匹配兜底）；
 - 盲审由 3 个独立 persona 完成；修改后复评，最多 REVIEW_MAX_ROUNDS 轮或达标（>=7.5）即止；
-- 所有状态落盘 data/paperflow.json，断点续跑。
+- 查重：与文献库 / 调研语料做 n-gram 重合检测，高重合段落自动改写并更新终稿；
+- 终稿 Word 自动存入「我的论文」（可直接下载）；
+- 所有状态落盘 data/paperflow.json，断点续跑；换新题目自动清空旧缓存。
 """
 import json
 import os
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -29,6 +33,9 @@ _LOCK = threading.Lock()
 _VENV_PY = r"C:\Users\11578\.workbuddy\binaries\python\envs\default\Scripts\python.exe"
 REVIEW_MAX_ROUNDS = 3
 REVIEW_PASS_SCORE = 7.5
+# 阶段墙钟护栏：AI 服务异常时（如慢速滴流响应躲过单次超时），整阶段到时即止，保留已完成部分
+REVISE_DEADLINE_SEC = 30 * 60
+REVIEW_DEADLINE_SEC = 20 * 60
 
 STAGES = [
     {"id": "socratic", "name": "苏格拉底问询（题目合格性）", "step": "s3"},
@@ -39,7 +46,9 @@ STAGES = [
     {"id": "paper_gen", "name": "论文初稿生成", "step": "s6"},
     {"id": "review", "name": "模拟盲审", "step": "s6"},
     {"id": "revise", "name": "按意见修改", "step": "s6"},
-    {"id": "final", "name": "终稿导出", "step": "s6"},
+    {"id": "dedup", "name": "查重与改写（对照文献语料）", "step": "s6"},
+    {"id": "final", "name": "终稿导出（Word）", "step": "s6"},
+    {"id": "deposit", "name": "存入「我的论文」", "step": "s6"},
 ]
 _STAGE_BY_ID = {s["id"]: s for s in STAGES}
 _STAGE_ORDER = [s["id"] for s in STAGES]
@@ -160,6 +169,17 @@ _SOC_SYS = (
 
 
 def _run_socratic(by, opts, cache):
+    # 沿用选题阶段（pipeline ④）已完成的逐条问询——同一题目不重复问询
+    inherit = opts.get("inherit_qa") or []
+    if inherit and not cache.get("socratic_qa"):
+        qa = [{"q": str(x.get("q", "")), "a": str(x.get("a", ""))}
+              for x in inherit if isinstance(x, dict) and str(x.get("q", "")).strip()]
+        if len(qa) >= 4:
+            cache["socratic_qa"] = qa
+            cache["key_claims"] = [str(x) for x in (opts.get("inherit_claims") or [])][:5]
+            return {"status": "ok", "note": "沿用选题阶段苏格拉底问询（%d 条，不重复问询）" % len(qa),
+                    "detail": "\n".join("**Q%d：%s**\n> %s" % (i + 1, x["q"], x["a"][:200])
+                                        for i, x in enumerate(qa))[:2400]}
     if not model.status()["ok"]:
         return {"status": "blocked", "needs": "ai", "error": "问询需要 AI（模型与API 配置）。"}
     topic = (opts.get("topic") or cache.get("topic") or "").strip()
@@ -189,17 +209,19 @@ def _run_socratic(by, opts, cache):
 
 # ================================================================ ② 实验方案
 _EXP_SYS = (
-    "你是严谨的实验设计专家（UAV 网络安全 + 机器学习方向）。基于题目、问询结论与画像，"
-    "设计一套**可在本地单机 Python(numpy+scikit-learn) 完整执行**的实验方案。要求："
-    "1) 数据：说明采用可复现的 FANET 仿真数据生成（节点数/拓扑/流量/攻击类型/特征），并解释为何合理；"
-    "2) 模型：把题目中的「双层AI信任机制」落实为两层可训练/可计算的组件（检测层+决策可信度层），"
-    "图增强用邻域聚合近似消息传递；"
-    "3) 基线与消融；4) 指标；5) 3 个随机种子；6) 明确论文中只允许引用 results.json 里的真实数字。"
+    "你是严谨的实验设计专家。基于给定题目、问询结论与画像，设计一套**可在本地单机 "
+    "Python(numpy+scikit-learn) 完整执行**的实验方案。实验必须直接支撑题目的核心主张："
+    "1) 数据：优先采用可复现的仿真/合成数据（说明生成机制、参数与为何合理；若题目涉及数据集、"
+    "基准或评估协议问题，实验必须能构造「问题协议」与「修正协议」的对照）；"
+    "2) 模型：把题目中的方法主张落实为 1–2 个可训练/可计算的组件（用方案里的 model 字段描述，"
+    "不要套用与题目无关的固定套路）；"
+    "3) 基线与消融要能分离出每个组件的贡献；4) 指标与题目主张对应；5) 3 个随机种子；"
+    "6) 明确论文中只允许引用 results.json 里的真实数字。"
     "返回 STRICT JSON："
     '{"rationale":"方案合理性说明(200字内)",'
-    '"data":{"nodes":120,"attacks":["blackhole","grayhole","flooding"],"n_flows":6000,"features":["…"]},'
-    '"model":{"layer1":"…","graph_aug":"…","layer2":"…"},'
-    '"baselines":["…"],"ablations":["…"],"metrics":["Accuracy","Precision","Recall","F1","ROC-AUC"],'
+    '"data":{"nodes":120,"attacks":["…"],"n_flows":6000,"features":["…"]},'
+    '"model":{"component1":"…","component2":"…"},'
+    '"baselines":["…"],"ablations":["…"],"metrics":["Accuracy","F1"],'
     '"seeds":[42,7,2026]}'
 )
 
@@ -226,13 +248,12 @@ def _run_exp_plan(by, opts, cache):
 # ================================================================ ③ 生成实验脚本
 _SCRIPT_SYS = (
     "你是资深机器学习工程师。按实验方案写**一个自包含的 Python 脚本**（仅用 numpy/scikit-learn/标准库）："
-    "1) 可复现仿真 FANET 数据（固定种子；节点拓扑→邻接表；流特征含 PDR/时延/抖动/丢包率/RREQ异常等；"
-    "注入 blackhole/grayhole/flooding 攻击并叠加噪声与类不平衡）；"
-    "2) 图增强：把 1 跳邻居的可疑度聚合进特征（模拟 GNN 消息传递，2 次迭代）；"
-    "3) 双层机制：层1=随机森林检测器；层2=决策可信度（集成分歧度+校准），带 reject 选项（低可信样本转人工/二次裁决）；"
-    "4) 基线（仅层1、无图增强、逻辑回归）与消融；5) 3 个随机种子取均值±std；"
-    "6) 输出 Accuracy/Precision/Recall/F1/ROC-AUC 与 reject 率，**写入 results.json**（绝对路径见下）；"
-    "7) 总运行时间 < 8 分钟。只输出代码，不要解释。"
+    "1) 严格按方案生成可复现仿真数据（固定种子；特征、攻击/扰动注入、类不平衡与噪声按方案说明）；"
+    "2) 严格按方案实现模型组件、基线与消融；"
+    "3) 3 个随机种子取均值±std；"
+    "4) 输出方案中规定的指标，**写入 results.json**（结构：{seeds:[…], per_seed:[…], aggregate:{…}, "
+    "runtime_sec:…}，aggregate 中每个指标为 {mean:…, std:…}），绝对路径见下；"
+    "5) 总运行时间 < 8 分钟；不得打印或依赖网络。只输出代码，不要解释。"
 )
 
 
@@ -417,6 +438,174 @@ if __name__ == "__main__":
         final["aggregate"]["dual_layer"]["Accuracy"]["mean"]))
 '''
 
+_FALLBACK_LEAK = '''# -*- coding: utf-8 -*-
+"""内置兜底实验脚本：数据泄漏基准修正与检测方法再评估（可复现仿真）。
+对照两种评估协议：泄漏协议（流级随机划分+节点聚合特征）vs 修正协议（节点不相交划分、无聚合特征）；
+并实现三类泄漏识别手段：协议翻转差值、节点身份可辨识度、单特征泄漏审计。"""
+import json, sys, time
+import numpy as np
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.linear_model import LogisticRegression
+from sklearn.neighbors import KNeighborsClassifier
+from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score, roc_auc_score
+
+RESULTS_PATH = sys.argv[1] if len(sys.argv) > 1 else "results.json"
+SEEDS = [42, 7, 2026]
+N_NODES, N_FLOWS = 120, 6000
+FEATURES = ["PDR", "avg_delay", "jitter", "drop_rate", "rreq_anomaly",
+            "hop_count", "throughput_ratio", "energy_var",
+            "node_mean_drop", "node_flow_count"]   # 后两列为节点聚合特征（泄漏源）
+
+
+def simulate(rng, n=N_NODES, n_flows=N_FLOWS):
+    """节点级行为差异 + 流级特征：同一节点的流共享潜在行为向量（这是划分泄漏的根源）。"""
+    y = np.zeros(n_flows, dtype=int)
+    node_quality = rng.uniform(0, 1, n)            # 节点链路质量（潜在变量）
+    mal_nodes = rng.choice(n, size=int(n * 0.12), replace=False)
+    mal_set = set(mal_nodes.tolist())
+    src = rng.integers(0, n, n_flows)
+    X = np.zeros((n_flows, len(FEATURES)))
+    node_flows = np.zeros(n)
+    for t in range(n_flows):
+        s = int(src[t]); node_flows[s] += 1
+        q = node_quality[s]
+        is_mal = s in mal_set
+        if is_mal:
+            y[t] = 1
+            pdr = rng.uniform(0.35, 0.9) * (0.4 + 0.6 * q)
+            delay = rng.uniform(45, 170)
+            jitter = rng.uniform(14, 66)
+            rreq = rng.uniform(12, 44)
+            thr = rng.uniform(0.05, 0.55)
+        else:
+            pdr = 0.55 + 0.45 * q + rng.normal(0, 0.04)
+            delay = rng.uniform(8, 55) + 60 * (1 - q)
+            jitter = rng.uniform(1, 14) + 18 * (1 - q)
+            rreq = rng.uniform(0, 10) + 6 * (1 - q)
+            thr = 0.3 + 0.7 * q + rng.normal(0, 0.05)
+        drop = 1 - np.clip(pdr, 0, 1)
+        X[t] = [np.clip(pdr, 0, 1), delay + rng.normal(0, 9), max(0, jitter + rng.normal(0, 3)),
+                drop, max(0, rreq + rng.normal(0, 2.5)), int(rng.integers(2, 7)),
+                np.clip(thr, 0, 1), rng.uniform(0, 0.08), 0.0, 0.0]
+    # 节点聚合特征（在整个数据集上统计 —— 泄漏协议的典型来源）
+    for i in range(n):
+        m = src == i
+        if m.any():
+            X[m, 8] = X[m, 3].mean() + rng.normal(0, 0.005, int(m.sum()))
+            X[m, 9] = node_flows[i] / n_flows
+    flip = rng.uniform(size=n_flows) < 0.02
+    y = np.where(flip, 1 - y, y)
+    return X, y, src
+
+
+def metrics(m, Xt, yt):
+    p = m.predict_proba(Xt)[:, 1]
+    pred = (p >= 0.5).astype(int)
+    return {"Accuracy": accuracy_score(yt, pred),
+            "Precision": precision_score(yt, pred, zero_division=0),
+            "Recall": recall_score(yt, pred, zero_division=0),
+            "F1": f1_score(yt, pred, zero_division=0),
+            "ROC-AUC": roc_auc_score(yt, p)}
+
+
+def run_seed(seed):
+    rng = np.random.default_rng(seed)
+    X, y, src = simulate(rng)
+    nodes = np.arange(N_NODES)
+    rng.shuffle(nodes)
+    tr_nodes, te_nodes = set(nodes[:int(N_NODES * 0.7)]), set(nodes[int(N_NODES * 0.7):])
+    tr_mask = np.array([s in tr_nodes for s in src])
+    te_mask = ~tr_mask
+    flow_rng = np.random.default_rng(seed + 1)
+    perm = flow_rng.permutation(len(y))
+    ftr, fte = perm[:int(len(y) * 0.7)], perm[int(len(y) * 0.7):]
+
+    base = [0, 1, 2, 3, 4, 5, 6, 7]           # 仅流级特征
+    leaky = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]    # 流级 + 节点聚合（泄漏）
+
+    out = {}
+    # —— 泄漏协议：流级随机划分 + 节点聚合特征（同一节点的流同时在训练与测试中）
+    rf_l = RandomForestClassifier(n_estimators=120, max_depth=12, random_state=seed,
+                                  class_weight="balanced", n_jobs=-1).fit(X[ftr][:, leaky], y[ftr])
+    out["leaky_rf"] = metrics(rf_l, X[fte][:, leaky], y[fte])
+    lr_l = LogisticRegression(max_iter=800, random_state=seed).fit(X[ftr][:, leaky], y[ftr])
+    out["leaky_lr"] = metrics(lr_l, X[fte][:, leaky], y[fte])
+    knn_l = KNeighborsClassifier(7).fit(X[ftr][:, leaky], y[ftr])
+    out["leaky_knn"] = metrics(knn_l, X[fte][:, leaky], y[fte])
+    # —— 修正协议：节点不相交划分 + 仅流级特征
+    rf_c = RandomForestClassifier(n_estimators=120, max_depth=12, random_state=seed,
+                                  class_weight="balanced", n_jobs=-1).fit(X[tr_mask][:, base], y[tr_mask])
+    out["corrected_rf"] = metrics(rf_c, X[te_mask][:, base], y[te_mask])
+    lr_c = LogisticRegression(max_iter=800, random_state=seed).fit(X[tr_mask][:, base], y[tr_mask])
+    out["corrected_lr"] = metrics(lr_c, X[te_mask][:, base], y[te_mask])
+    knn_c = KNeighborsClassifier(7).fit(X[tr_mask][:, base], y[tr_mask])
+    out["corrected_knn"] = metrics(knn_c, X[te_mask][:, base], y[te_mask])
+
+    # —— 泄漏识别 1：协议翻转差值（同一模型两种协议的指标差 = 泄漏膨胀量）
+    out["inflation"] = {k: out["leaky_rf"][k] - out["corrected_rf"][k]
+                        for k in out["leaky_rf"]}
+    # —— 泄漏识别 2：节点身份可辨识度（特征能否「认出」节点 → 存在身份泄漏）
+    active = np.argsort(-np.bincount(src, minlength=N_NODES))[:20]
+    X_id, y_id = X[np.isin(src, active)][:, base], src[np.isin(src, active)]
+    idf = RandomForestClassifier(n_estimators=80, random_state=seed, n_jobs=-1).fit(X_id, y_id)
+    out["identity_acc"] = float(idf.score(X_id, y_id))    # 远高于 1/20 即存在身份泄漏
+    # —— 泄漏识别 3：单特征泄漏审计（单特征 AUC 异常高 → 疑似代理标签/身份）
+    univ = {}
+    for j, name in enumerate(FEATURES):
+        try:
+            univ[name] = float(roc_auc_score(y, X[:, j])) if j not in (5,) else 0.5
+        except Exception:
+            univ[name] = 0.5
+    univ = {k: (v if v >= 0.5 else 1 - v) for k, v in univ.items()}
+    out["univ_auc"] = univ
+    # —— 再评估：方法排名在两种协议下是否翻转（按 F1）
+    order_l = sorted(["rf", "lr", "knn"], key=lambda m: -out["leaky_" + m]["F1"])
+    order_c = sorted(["rf", "lr", "knn"], key=lambda m: -out["corrected_" + m]["F1"])
+    out["rank_flip"] = int(order_l != order_c)
+    out["orders"] = {"leaky": order_l, "corrected": order_c}
+    return out
+
+
+def agg(rs):
+    out = {}
+    for k in rs[0]:
+        vals = [r[k] for r in rs]
+        if isinstance(vals[0], dict):
+            if vals[0] and all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                               for v in vals[0].values()):
+                out[k] = {m: {"mean": float(np.mean([v[m] for v in vals])),
+                              "std": float(np.std([v[m] for v in vals]))} for m in vals[0]}
+            else:
+                out[k] = vals[0]     # 结构性字段（如方法排名 orders）直接取首个种子
+        elif isinstance(vals[0], (int, float)) and not isinstance(vals[0], bool):
+            out[k] = float(np.mean(vals))
+        else:
+            out[k] = vals[0]
+    return out
+
+
+if __name__ == "__main__":
+    t0 = time.time()
+    rs = [run_seed(s) for s in SEEDS]
+    final = {"seeds": SEEDS, "per_seed": rs, "aggregate": agg(rs),
+             "n_nodes": N_NODES, "n_flows": N_FLOWS, "features": FEATURES,
+             "runtime_sec": round(time.time() - t0, 1)}
+    with open(RESULTS_PATH, "w", encoding="utf-8") as f:
+        json.dump(final, f, ensure_ascii=False, indent=1)
+    print("DONE runtime=%.1fs leaky_acc=%.4f corrected_acc=%.4f inflation=%.4f" % (
+        final["runtime_sec"], final["aggregate"]["leaky_rf"]["Accuracy"]["mean"],
+        final["aggregate"]["corrected_rf"]["Accuracy"]["mean"],
+        final["aggregate"]["inflation"]["Accuracy"]["mean"]))
+'''
+
+
+def _fallback_script(topic):
+    """按题目匹配内置兜底实验：基准/泄漏/再评估类 → 泄漏对照实验；其余 → 双层信任 IDS。"""
+    t = topic or ""
+    if re.search(r"泄漏|泄露|leak|基准|benchmark|再评估|再评价|评测|评估协议|复现", t, re.I):
+        return _FALLBACK_LEAK
+    return _FALLBACK_HEAD
+
 
 def _run_exp_script(by, opts, cache):
     if not model.status()["ok"]:
@@ -453,7 +642,7 @@ def _run_exp_script(by, opts, cache):
         except Exception:
             pass
         if chk.returncode != 0:
-            _write_out("exp_uav_ids.py", _FALLBACK_HEAD)
+            _write_out("exp_uav_ids.py", _fallback_script(topic))
             cache["script_source"] = "fallback"
             return {"status": "ok", "note": "AI 脚本未通过语法检查，已回退内置实验脚本（结果同样真实）",
                     "detail": chk.stderr[:300]}
@@ -466,9 +655,10 @@ def _run_exp_script(by, opts, cache):
 def _run_exp_run(by, opts, cache):
     results_path = os.path.join(_OUT_DIR, "results.json")
     sp = os.path.join(_OUT_DIR, "exp_uav_ids.py")
+    fb = _fallback_script(cache.get("refined_topic") or cache.get("topic"))
     if cache.get("script_source") != "ai" or not os.path.isfile(sp):
-        # 非 AI 脚本（或缺失）→ 始终用最新内置脚本，避免旧文件残留
-        _write_out("exp_uav_ids.py", _FALLBACK_HEAD)
+        # 非 AI 脚本（或缺失）→ 始终用按题目匹配的内置脚本，避免旧文件残留
+        _write_out("exp_uav_ids.py", fb)
         cache["script_source"] = "fallback"
     t0 = time.time()
     try:
@@ -493,13 +683,13 @@ def _run_exp_run(by, opts, cache):
                 else:
                     raise RuntimeError(r2.stderr[:300])
             except Exception:
-                _write_out("exp_uav_ids.py", _FALLBACK_HEAD)
+                _write_out("exp_uav_ids.py", fb)
                 cache["script_source"] = "fallback"
                 r = subprocess.run([_VENV_PY, sp, results_path], capture_output=True, text=True,
                                    timeout=900, cwd=_OUT_DIR)
                 out = (r.stdout or "")[-800:]
         else:
-            _write_out("exp_uav_ids.py", _FALLBACK_HEAD)
+            _write_out("exp_uav_ids.py", fb)
             cache["script_source"] = "fallback"
             r = subprocess.run([_VENV_PY, sp, results_path], capture_output=True, text=True,
                                timeout=900, cwd=_OUT_DIR)
@@ -510,7 +700,7 @@ def _run_exp_run(by, opts, cache):
         res = json.load(f)
     # 校验：结果里出现 N/A（脚本内部异常被吞）→ 视为失败，自动切兜底脚本重跑
     if _results_invalid(res):
-        _write_out("exp_uav_ids.py", _FALLBACK_HEAD)
+        _write_out("exp_uav_ids.py", fb)
         cache["script_source"] = "fallback"
         r = subprocess.run([_VENV_PY, sp, results_path], capture_output=True, text=True,
                            timeout=900, cwd=_OUT_DIR)
@@ -545,12 +735,18 @@ def _run_exp_analyze(by, opts, cache):
     res = cache.get("results")
     if not res:
         return {"status": "fail", "error": "没有实验结果可分析"}
-    body = ("题目：%s\n\n真实实验结果（results.json）：\n%s\n\n"
-            "请写 400–600 字结果分析：1) 主结果与基线/消融对比说明图增强与双层机制各自贡献；"
-            "2) reject 机制的意义（用 rejected_error_rate 说话）；3) 局限（仿真数据、图增强为邻域聚合近似等）。"
+    plan = cache.get("exp_plan") or {}
+    comps = "、".join(str(v) for v in (plan.get("model") or {}).values() if str(v).strip()) or "各组件"
+    baselines = "、".join(str(x) for x in (plan.get("baselines") or [])) or "各基线"
+    ablations = "、".join(str(x) for x in (plan.get("ablations") or [])) or "各消融"
+    body = ("题目：%s\n\n实验方案：%s\n\n真实实验结果（results.json）：\n%s\n\n"
+            "请写 400–600 字结果分析：1) 主结果与基线（%s）/消融（%s）对比，说明 %s 各自的贡献；"
+            "2) 若结果包含协议对照（如泄漏 vs 修正）或特殊机制指标，用数字说明其意义；"
+            "3) 局限（仿真数据、单机规模等，只列方案与数据确有的局限）。"
             "只依据给定数字，不得编造。"
-            % (cache.get("refined_topic") or "", json.dumps(res.get("aggregate") or res,
-                                                            ensure_ascii=False)[:2500]))
+            % (cache.get("refined_topic") or "", json.dumps(plan, ensure_ascii=False)[:1200],
+               json.dumps(res.get("aggregate") or res, ensure_ascii=False)[:2500],
+               baselines, ablations, comps))
     reply = _ai(body, system="你是论文实验分析撰写者，只依据真实数据，输出 Markdown。",
                 max_tokens=1500)
     cache["analysis_md"] = reply
@@ -558,21 +754,25 @@ def _run_exp_analyze(by, opts, cache):
 
 
 # ================================================================ ⑥ 论文生成
-_PAPER_SECTIONS = [
-    ("title_abstract", "论文题目（用问询校正后的题目）、300 字中文摘要、4–6 个关键词、英文题目与 Abstract。"),
-    ("intro", "引言（1. 背景与动机：低空经济/UAV 自组网面临的安全威胁与 IDS 决策可信度问题；"
-              "2. 现有不足；3. 本文贡献 3–4 条，与问询 key_claims 对齐；4. 组织结构）。"),
-    ("related", "相关工作（三条线：UAV/FANET 入侵检测；图增强/拓扑感知检测；可信 AI 与决策置信度/拒绝机制。"
-                "文献用「作者-年份-期刊风格」的**占位条目**[1][2]…并在段末注明：引用清单需作者用真实文献库替换，不得保留占位符投稿）。"),
-    ("method", "方法（系统总览；层1 检测器形式化；图增强邻域聚合的公式与 2 次迭代的更新规则；"
-               "层2 决策可信度定义（集成分歧+校准）与 reject 二次裁决流程；复杂度分析。"
-               "公式用 LaTeX 记号，与实验脚本实现严格一致）。"),
-    ("experiments", "实验（设置：数据仿真参数、种子、指标定义；主表：full vs no_graph vs lr vs dual_layer 的"
-                    "Accuracy/Precision/Recall/F1/ROC-AUC 均值±std——**只允许用我提供的真实数字**；"
-                    "reject 分析；结果讨论）。"),
-    ("conclusion", "结论与未来工作（总结贡献、局限：仿真数据/邻域聚合近似/单机规模，"
-                   "未来：真实数据集、分布式训练、在线部署）。"),
-]
+def _paper_sections(topic, plan):
+    """论文章节提示随题目与实验方案自适应（不预设技术路线）。"""
+    comps = "、".join(str(v) for v in (plan.get("model") or {}).values() if str(v).strip()) \
+        or "题目所提方法的各组件"
+    return [
+        ("title_abstract", "论文题目（用给定题目）、300 字中文摘要、4–6 个关键词、英文题目与 Abstract。"
+                           "摘要必须点出：问题、方法、主实验结论（用真实数字）。"),
+        ("intro", "引言（1. 背景与动机：围绕题目的应用场景与核心问题；"
+                  "2. 现有不足（与问询 key_claims 对齐）；3. 本文贡献 3–4 条；4. 组织结构）。"),
+        ("related", "相关工作（围绕题目涉及的 3 条技术主线归纳，指出各自局限并引出本文动机。"
+                    "文献用「作者-年份-期刊风格」的**占位条目**[1][2]…并在段末注明：引用清单需作者用真实文献库替换，不得保留占位符投稿）。"),
+        ("method", "方法（系统总览；按方案逐个形式化组件：%s；组件间的连接关系与整体流程；"
+                   "复杂度或开销分析。公式用 LaTeX 记号，与实验脚本实现严格一致，不得引入脚本中不存在的机制）。" % comps),
+        ("experiments", "实验（设置：数据生成参数、种子、指标定义与评估协议——协议描述必须与实验脚本一致；"
+                        "主表：方案中全部模型/基线/消融的指标均值±std——**只允许用我提供的真实数字**；"
+                        "结果讨论要回应题目主张）。"),
+        ("conclusion", "结论与未来工作（总结贡献、局限：仿真数据/单机规模/方法边界，"
+                       "未来：真实数据集、更大规模、部署验证）。"),
+    ]
 
 
 def _run_paper_gen(by, opts, cache):
@@ -585,14 +785,15 @@ def _run_paper_gen(by, opts, cache):
     if not (topic and res):
         return {"status": "fail", "error": "缺少题目或实验结果，无法写论文"}
     parts, ok_n = [], 0
+    plan = cache.get("exp_plan") or {}
     ctx = ("题目：%s\n\n问询结论：\n%s\n\n实验方案：%s\n\n真实实验结果（唯一允许引用的数字来源）：\n%s\n\n"
            "结果分析（可复用其表述）：\n%s\n\n个人画像：\n%s"
            % (topic,
               "\n".join("Q:%s A:%s" % (x["q"][:60], x["a"][:100]) for x in qa[:6]),
-              json.dumps(cache.get("exp_plan") or {}, ensure_ascii=False)[:1200],
+              json.dumps(plan, ensure_ascii=False)[:1200],
               json.dumps(res.get("aggregate") or {}, ensure_ascii=False)[:1800],
               analysis[:1500], _profile_md() or "（无）"))
-    for key, ask in _PAPER_SECTIONS:
+    for key, ask in _paper_sections(topic, plan):
         try:
             reply = _ai("%s\n\n请撰写论文章节：%s\n要求：学术中文、具体、与实验实现一致、"
                         "不编造数据与文献（文献用占位并注明）。输出 Markdown。"
@@ -609,7 +810,7 @@ def _run_paper_gen(by, opts, cache):
     cache["paper_md"] = md
     p = _write_out("paper_draft.md", md)
     return {"status": "ok", "note": "初稿完成：%d/%d 节，%d 字 → %s"
-            % (ok_n, len(_PAPER_SECTIONS), len(md), os.path.basename(p)),
+            % (ok_n, len(_paper_sections(topic, plan)), len(md), os.path.basename(p)),
             "detail": md[:600]}
 
 
@@ -620,12 +821,12 @@ def _sec_name(key):
 
 # ================================================================ ⑦ 盲审 / ⑧ 修改
 _REVIEWERS = [
-    ("R1 方法论审稿人", "你严格审查：形式化是否自洽、图增强与层2定义是否清晰、复杂度分析是否成立、"
+    ("R1 方法论审稿人", "你严格审查：方法形式化是否自洽、各组件定义是否清晰、复杂度/开销分析是否成立、"
                         "claims 是否被实验支撑。"),
-    ("R2 UAV网络审稿人", "你熟悉 FANET/IDS：审查威胁模型与攻击仿真是否合理、特征是否贴近真实协议行为、"
-                          "部署与实时性讨论是否充分。"),
-    ("R3 机器学习审稿人", "你审查：实验协议公平性（基线是否同一数据/划分）、方差与种子、"
-                           "校准与 reject 机制是否严谨、是否过度声称。"),
+    ("R2 应用领域审稿人", "你熟悉题目所属的应用领域：审查威胁模型/问题设定是否合理、数据与特征是否贴近真实场景、"
+                          "部署与实时性/工程可行性讨论是否充分。"),
+    ("R3 机器学习审稿人", "你审查：实验协议公平性（基线是否同一数据/划分、是否存在数据泄漏或划分不当）、"
+                          "方差与种子、指标选取是否恰当、是否过度声称。"),
 ]
 
 
@@ -638,7 +839,12 @@ def _run_review(by, opts, cache):
     cache["round"] = int(cache.get("round") or 0) + 1
     rnd = cache["round"]
     reviews = []
+    deadline = time.time() + REVIEW_DEADLINE_SEC
     for name, persona in _REVIEWERS:
+        if time.time() > deadline and reviews:
+            reviews.append({"reviewer": name, "score": 5.0,
+                            "text": "（阶段时限已到，本轮该审稿人意见缺席）"})
+            continue
         try:
             reply = _ai("以下是待审论文全文：\n\n%s\n\n你是%s。%s\n"
                         "给出：总评分(1-10，6 为勉强可接收线)、优点1-2条、问题3-5条（按严重度排序，"
@@ -702,6 +908,7 @@ def _run_revise(by, opts, cache):
     secs = _split_sections(md)
     revised, notes = [], []
     ok_n = 0
+    deadline = time.time() + REVISE_DEADLINE_SEC   # 墙钟护栏：到时保留剩余章节原文
     # 从意见中定位重点章节：含批评关键词的节 + 始终复查摘要/引言/结论
     hot_words = ("问题", "必须修改", "缺失", "不足", "建议", "错误", "不清楚", "缺陷", "质疑")
     hot_idx = set()
@@ -715,8 +922,11 @@ def _run_revise(by, opts, cache):
             hot_idx.add(i)
     for i, s in enumerate(secs):
         body = (s["title"] + "\n\n" + s["body"]).strip()
-        if len(body) < 120 or i not in hot_idx:   # 非重点节原样保留
+        if len(body) < 120 or i not in hot_idx or time.time() > deadline:
+            # 非重点节 / 超时后 → 原样保留
             revised.append(body)
+            if i in hot_idx and time.time() > deadline and len(body) >= 120:
+                notes.append("⏱ %s（阶段时限已到，保留原文）" % s["title"])
             continue
         try:
             out = _ai("这是论文的一个章节：\n\n%s\n\n\n三位审稿人意见（仅落实与本节相关的）：\n%s\n\n"
@@ -749,6 +959,85 @@ def _run_revise(by, opts, cache):
 
 
 # ================================================================ ⑨ 终稿
+_DOCX_BUILDER = r'''# -*- coding: utf-8 -*-
+"""Markdown → DOCX 段落级转换（在 venv 内运行，保证 python-docx 可用）。"""
+import re
+import sys
+
+from docx import Document
+from docx.shared import Pt
+
+md_path, docx_path = sys.argv[1], sys.argv[2]
+md = open(md_path, encoding="utf-8").read()
+doc = Document()
+doc.styles["Normal"].font.name = "宋体"
+doc.styles["Normal"].font.size = Pt(12)
+for line in md.splitlines():
+    line = line.rstrip()
+    if not line:
+        continue
+    if line.startswith("# "):
+        doc.add_heading(line[2:], level=0)
+    elif line.startswith("## "):
+        doc.add_heading(line[3:], level=1)
+    elif line.startswith("### "):
+        doc.add_heading(line[4:], level=2)
+    elif line.startswith("> "):
+        para = doc.add_paragraph(line[2:])
+        para.paragraph_format.left_indent = Pt(24)
+    elif re.match(r"^[-*]\s", line):
+        doc.add_paragraph(re.sub(r"^[-*]\s", "", line), style="List Bullet")
+    else:
+        doc.add_paragraph(re.sub(r"\*\*(.+?)\*\*", r"\1", line))
+doc.save(docx_path)
+print("DOCX_OK")
+'''
+
+
+def _md_to_docx(md, docx_path):
+    """优先进程内转换；python-docx 不可用时用 venv 子进程兜底。"""
+    try:
+        from docx import Document  # noqa: F401
+        builder = None
+    except Exception:
+        builder = os.path.join(_HERE, "_docx_build.py")
+        with open(builder, "w", encoding="utf-8") as f:
+            f.write(_DOCX_BUILDER)
+    if builder:
+        md_tmp = os.path.join(_OUT_DIR, "_docx_src.md")
+        with open(md_tmp, "w", encoding="utf-8") as f:
+            f.write(md)
+        r = subprocess.run([_VENV_PY, builder, md_tmp, docx_path],
+                           capture_output=True, text=True, timeout=120)
+        if r.returncode != 0 or "DOCX_OK" not in (r.stdout or ""):
+            raise RuntimeError("venv docx 转换失败：%s" % (r.stderr or r.stdout or "")[:200])
+        return
+    # 进程内（原逻辑）
+    from docx import Document
+    from docx.shared import Pt
+    doc = Document()
+    doc.styles["Normal"].font.name = "宋体"
+    doc.styles["Normal"].font.size = Pt(12)
+    for line in md.splitlines():
+        line = line.rstrip()
+        if not line:
+            continue
+        if line.startswith("# "):
+            doc.add_heading(line[2:], level=0)
+        elif line.startswith("## "):
+            doc.add_heading(line[3:], level=1)
+        elif line.startswith("### "):
+            doc.add_heading(line[4:], level=2)
+        elif line.startswith("> "):
+            para = doc.add_paragraph(line[2:])
+            para.paragraph_format.left_indent = Pt(24)
+        elif re.match(r"^[-*]\s", line):
+            doc.add_paragraph(re.sub(r"^[-*]\s", "", line), style="List Bullet")
+        else:
+            doc.add_paragraph(re.sub(r"\*\*(.+?)\*\*", r"\1", line))
+    doc.save(docx_path)
+
+
 def _run_final(by, opts, cache):
     md = cache.get("paper_md") or ""
     if not md:
@@ -757,30 +1046,8 @@ def _run_final(by, opts, cache):
     # 简易 Markdown → DOCX（python-docx，段落级转换，够盲审终稿用）
     docx_path = ""
     try:
-        from docx import Document
-        from docx.shared import Pt
-        doc = Document()
-        doc.styles["Normal"].font.name = "宋体"
-        doc.styles["Normal"].font.size = Pt(12)
-        for line in md.splitlines():
-            line = line.rstrip()
-            if not line:
-                continue
-            if line.startswith("# "):
-                doc.add_heading(line[2:], level=0)
-            elif line.startswith("## "):
-                doc.add_heading(line[3:], level=1)
-            elif line.startswith("### "):
-                doc.add_heading(line[4:], level=2)
-            elif line.startswith("> "):
-                para = doc.add_paragraph(line[2:])
-                para.paragraph_format.left_indent = Pt(24)
-            elif re.match(r"^[-*]\s", line):
-                doc.add_paragraph(re.sub(r"^[-*]\s", "", line), style="List Bullet")
-            else:
-                doc.add_paragraph(re.sub(r"\*\*(.+?)\*\*", r"\1", line))
         docx_path = os.path.join(_OUT_DIR, "paper_final.docx")
-        doc.save(docx_path)
+        _md_to_docx(md, docx_path)
     except Exception as e:
         docx_path = ""
         cache["docx_error"] = str(e)[:200]
@@ -792,17 +1059,163 @@ def _run_final(by, opts, cache):
             % (len(md), len(cache.get("review_history") or []))}
 
 
+# ================================================================ ⑨ 查重与改写
+def _shingles(text, k=13):
+    t = re.sub(r"\s+", "", text or "")
+    return {t[i:i + k] for i in range(max(0, len(t) - k + 1))}
+
+
+def _dedup_corpus(by):
+    """查重对照语料：全流程调研到的文献（标题+摘要）+ 文献库各文件夹条目。"""
+    corpus = []
+    try:
+        import pipeline as pl
+        pc = pl._u(by).get("cache") or {}
+        for r in pc.get("records") or []:
+            txt = " ".join(x for x in [r.get("title") or "", r.get("abstract") or ""] if x).strip()
+            if len(txt) >= 60:
+                corpus.append((r.get("title") or "untitled", txt))
+    except Exception:
+        pass
+    try:
+        for f in wb.rf_list(by):
+            for p in f.get("papers") or []:
+                txt = " ".join(x for x in [p.get("title") or "", p.get("abstract") or ""] if x).strip()
+                if len(txt) >= 60:
+                    corpus.append((p.get("title") or "untitled", txt))
+    except Exception:
+        pass
+    # 按标题去重
+    seen, out = set(), []
+    for name, txt in corpus:
+        k = name.lower().strip()
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append((name, txt))
+    return out
+
+
+def _run_dedup(by, opts, cache):
+    """与文献语料做 n-gram 重合检测；高重合段落自动改写并更新 paper_md（终稿导出前执行）。"""
+    md = cache.get("paper_md") or ""
+    if not md:
+        return {"status": "fail", "error": "没有论文可查重"}
+    corpus = _dedup_corpus(by)
+    if not corpus:
+        return {"status": "warn", "note": "无对照语料（文献库/调研记录为空），查重跳过——建议先完成文献调研"}
+    psh = _shingles(md)
+    # 整体重合度：论文 shingle 被单篇文献覆盖的最大比例
+    doc_scores = []
+    for name, txt in corpus:
+        dsh = _shingles(txt)
+        if not dsh:
+            continue
+        doc_scores.append((len(psh & dsh) / max(1, len(psh)), name))
+    doc_scores.sort(reverse=True)
+    max_sim = doc_scores[0][0] if doc_scores else 0.0
+    # 段落级：与任一文献重合 ≥35% 的段落视为高重合
+    paras = [p for p in md.split("\n\n") if len(re.sub(r"\s+", "", p)) >= 60]
+    flagged = []
+    for p in paras:
+        psh1 = _shingles(p)
+        if not psh1:
+            continue
+        worst = 0.0
+        for name, txt in corpus:
+            dsh = _shingles(txt)
+            if dsh:
+                worst = max(worst, len(psh1 & dsh) / len(psh1))
+        if worst >= 0.35:
+            flagged.append((p, worst))
+    rewritten = 0
+    dedup_deadline = time.time() + 15 * 60   # 改写护栏：最多 15 分钟，到时保留剩余高重合段
+    if flagged and model.status()["ok"]:
+        new_md = md
+        for p, ratio in flagged[:12]:
+            if time.time() > dedup_deadline:
+                break
+            try:
+                out = _ai("以下段落在查重中与已有文献重合度 %.0f%%，请改写：保留全部数字、术语与原意，"
+                          "改变句式与表达顺序，输出改写后的段落正文（Markdown，不要解释）：\n\n%s"
+                          % (ratio * 100, p[:2400]),
+                          system="你是学术改写专家（中文），只输出改写后的段落。",
+                          max_tokens=1600, temperature=0.4)
+                out = out.strip()
+                if len(out) >= 0.5 * len(p) and out not in new_md:
+                    new_md = new_md.replace(p, out, 1)
+                    rewritten += 1
+            except Exception:
+                continue
+        if rewritten:
+            cache["paper_md"] = new_md
+            md = new_md
+            _write_out("paper_dedup.md", md)
+    cache["dedup_report"] = {
+        "corpus_n": len(corpus), "max_sim": round(max_sim, 4),
+        "flagged": len(flagged), "rewritten": rewritten,
+        "top": [{"sim": round(s, 4), "title": n[:80]} for s, n in doc_scores[:5]],
+    }
+    icon = "✅" if max_sim < 0.15 else ("⚠️" if max_sim < 0.30 else "⛔")
+    return {"status": "ok",
+            "note": "%s 查重：对照 %d 篇文献，最大整体重合 %.1f%%；高重合段落 %d 个，已改写 %d 个并更新正文"
+                    % (icon, len(corpus), max_sim * 100, len(flagged), rewritten),
+            "detail": "\n".join("- %.1f%% 《%s》" % (s * 100, n) for s, n in doc_scores[:5]) or "—",
+            "report": cache["dedup_report"]}
+
+
+# ================================================================ ⑩ 存入「我的论文」
+def _run_deposit(by, opts, cache):
+    outs = cache.get("final_outputs") or {}
+    docx = outs.get("docx") or ""
+    if not docx or not os.path.isfile(docx):
+        return {"status": "fail", "error": "终稿 Word 缺失（final 未产出 docx），无法入库"}
+    title = (cache.get("refined_topic") or cache.get("topic") or "未命名论文").strip()
+    r = wb.mp_add(by, {"title": title, "ptype": "期刊论文", "status": "writing"})
+    if not r.get("ok"):
+        return {"status": "fail", "error": r.get("error") or "写入我的论文失败"}
+    mid = (r.get("papers") or [{}])[0].get("id")
+    dest = os.path.join(wb._DATA_DIR, "paper_files",
+                        "%s_%s.docx" % (mid, re.sub(r"[^\w\-]", "", by or "u")))
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    shutil.copyfile(docx, dest)
+    # 提取全文，供「论文精读」「训练设计」等模块复用
+    text_head = ""
+    try:
+        import zipfile
+        with zipfile.ZipFile(dest) as z:
+            xml = z.read("word/document.xml").decode("utf-8", errors="ignore")
+        paras = [re.sub(r"<[^>]+>", "", t) for t in re.findall(r"<w:t[^>]*>(.*?)</w:t>", xml, re.S)]
+        full = "\n".join(x for x in paras if x.strip())[:300000]
+        tp_dir = os.path.join(wb._DATA_DIR, "paper_texts")
+        os.makedirs(tp_dir, exist_ok=True)
+        with open(os.path.join(tp_dir, "%s_%s.txt" % (mid, re.sub(r"[^\w\-]", "", by or "u"))),
+                  "w", encoding="utf-8") as f:
+            f.write(full)
+        text_head = full[:120]
+    except Exception:
+        pass
+    cache["mypaper_id"] = mid
+    cache["mypaper_file"] = dest
+    return {"status": "ok",
+            "note": "终稿 Word 已存入「我的论文」：《%s》（条目 %s，可在该页下载/编辑）" % (title, mid),
+            "detail": ("正文提取成功：" + text_head + "…") if text_head else "正文提取失败（docx 可正常下载）",
+            "mypaper_id": mid}
+
+
 _RUNNERS = {
     "socratic": _run_socratic, "exp_plan": _run_exp_plan, "exp_script": _run_exp_script,
     "exp_run": _run_exp_run, "exp_analyze": _run_exp_analyze, "paper_gen": _run_paper_gen,
-    "review": _run_review, "revise": _run_revise, "final": _run_final,
+    "review": _run_review, "revise": _run_revise, "dedup": _run_dedup,
+    "final": _run_final, "deposit": _run_deposit,
 }
 
 
 # ================================================================ 编排
 def run(by, opts=None):
-    """opts: {topic, only:[...], force:bool, max_rounds:int}
-    review→revise 循环：未达标则 revise 后再次 review，直到达标或轮次上限。"""
+    """opts: {topic, only:[...], force:bool, max_rounds:int, inherit_qa:[...], inherit_claims:[...]}
+    review→revise 循环：未达标则 revise 后再次 review，直到达标或轮次上限；
+    达标/达上限后：查重改写 → 终稿导出（Word）→ 存入「我的论文」。"""
     opts = opts or {}
     only = [x for x in (opts.get("only") or []) if x in _RUNNERS]
     force = bool(opts.get("force"))
@@ -810,7 +1223,15 @@ def run(by, opts=None):
     prev = _u(by)
     stages = dict(prev.get("stages") or {})
     cache = dict(prev.get("cache") or {})
-    cache.setdefault("topic", opts.get("topic") or "")
+    new_topic = (opts.get("topic") or "").strip()
+    prev_topic = ((prev.get("cache") or {}).get("refined_topic")
+                  or (prev.get("cache") or {}).get("topic") or prev.get("topic") or "").strip()
+    if new_topic and prev_topic and new_topic != prev_topic and not only:
+        # 换了新题目：清空旧项目状态，防止旧实验结果/旧论文混入新题目
+        stages, cache = {}, {}
+    cache.setdefault("topic", new_topic or "")
+    if new_topic:
+        cache["topic"] = new_topic
     results = {}
 
     def _stage(sid):
@@ -832,13 +1253,14 @@ def run(by, opts=None):
         if not force and (stages.get(sid) or {}).get("status") == "ok":
             continue
         # 依赖守门
-        if sid in ("exp_plan", "exp_script", "exp_run", "exp_analyze", "paper_gen") \
+        if sid in ("exp_plan", "exp_script", "exp_run", "exp_analyze", "paper_gen",
+                   "dedup", "final", "deposit") \
                 and (stages.get("socratic") or {}).get("status") != "ok":
             results[sid] = stages[sid] = {"status": "blocked", "ts": _now(),
                                           "error": "苏格拉底问询未完成，后续环节不启动"}
             continue
         r = _stage(sid)
-        # 盲审循环
+        # 盲审循环 → 查重 → 终稿 → 入库
         if sid == "review" and r.get("status") == "ok":
             meta = cache.get("meta_review") or {}
             rounds = 0
@@ -852,7 +1274,6 @@ def run(by, opts=None):
                     break
                 meta = cache.get("meta_review") or {}
                 rounds += 1
-            u = _u(by)
             cache["done"] = bool((cache.get("meta_review") or {}).get("pass")) or \
                 len(cache.get("review_history") or []) >= 1
             continue
@@ -861,7 +1282,7 @@ def run(by, opts=None):
 
     # 落盘
     outs = {}
-    for k in ("paper_draft.md", "paper_final.md", "paper_final.docx"):
+    for k in ("paper_draft.md", "paper_dedup.md", "paper_final.md", "paper_final.docx"):
         p = os.path.join(_OUT_DIR, k)
         if os.path.isfile(p):
             outs[k] = p

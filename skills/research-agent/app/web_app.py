@@ -55,7 +55,7 @@ ADMIN_ONLY_APIS = ("model_set", "model_profiles")
 
 STATIC_DIR = HERE
 INDEX_FILE = os.path.join(STATIC_DIR, "index.html")
-APP_VERSION = "1.5.0"  # 版本号唯一来源：改这里，页面（标题/登录页/侧栏）自动同步
+APP_VERSION = "1.6.0"  # 版本号唯一来源：改这里，页面（标题/登录页/侧栏）自动同步
 APPJS_FILE = os.path.join(STATIC_DIR, "app.js")
 
 
@@ -1221,10 +1221,12 @@ def api_bpm(params):
 
 
 def api_pipeline(params):
-    """全流程一键编排：①定方向 →②文献调研 →③创新点/可行性 →④苏格拉底问询定题 →⑤提交人工审核。
+    """论文统一流程：①定方向 →②文献调研 →③创新点/可行性 →④苏格拉底问询定题 →（可选人工审批）
+    →贯通「论文全流程」：实验→论文→盲审修改→查重→Word 终稿→存入「我的论文」。
 
-    交付规则：只有经过苏格拉底问询并逐条回应的题目才判为合格，合格后才提交人工审核；
-    「交给人工审核之前的内容」全部自动完成（不需要 AI 的环节在未配模型时也照常执行）。
+    交付规则：只有经过苏格拉底问询并逐条回应的题目才判为合格；
+    人工审批为**可选环节**（默认不送审，由用户主动勾选）；
+    full=True 时后台线程执行，前端轮询 pipeline/state + paperflow/status。
     """
     action = params.get("action") or "run"
     by = _who(params)
@@ -1236,21 +1238,36 @@ def api_pipeline(params):
         opts = {
             "resume_text": params.get("resume_text") or params.get("text") or "",
             "query": params.get("query") or "",
+            "topic": (params.get("topic") or "").strip(),
+            "full": bool(params.get("full")),
             "sources": params.get("sources") or "arxiv,openalex,crossref,s2",
             "limit": params.get("limit") or 20,
             "collect_n": params.get("collect_n") or 30,
             "matrix_max": params.get("matrix_max") or 15,
             "digest_n": params.get("digest_n") or 3,
             "folder_name": params.get("folder_name") or "",
-            "auto_review": params.get("auto_review", True),
+            "auto_review": bool(params.get("auto_review")),   # 审批改为主动选择：默认不送审
             "only": params.get("only") or [],
             "force": bool(params.get("force")),
         }
+        if opts["full"]:
+            # 贯通模式耗时可达数十分钟：后台线程执行，立即返回，前端轮询状态
+            import threading
+
+            def _worker():
+                try:
+                    pipeline.run(by, opts)
+                except Exception as e:
+                    print("pipeline full run 异常：%s" % e)
+            threading.Thread(target=_worker, daemon=True).start()
+            return {"ok": True, "started": True,
+                    "note": "全流程已启动（后台执行，含本机真实训练；页面每 20 秒自动刷新进度）"}
         r = pipeline.run(by, opts)
         st = pipeline.state(by)
         return {"ok": True, "module": "bpm", "report_md": r["report_md"], "state": st,
                 "topic": r.get("topic"), "review_inst": r.get("review_inst"),
-                "results": r.get("results"), "guide_steps": r.get("guide_steps")}
+                "results": r.get("results"), "guide_steps": r.get("guide_steps"),
+                "paperflow": r.get("paperflow")}
     return {"ok": False, "error": "未知操作 %s" % action}
 
 
@@ -1339,7 +1356,7 @@ def api_workbench(params):
         sts = pf.get("stages") or {}
         data["pf_round"] = pf.get("round") or 0
         data["pf_done"] = bool(pf.get("done"))
-        data["pf_stages"] = [{"name": (_s.get("name") if isinstance(_s, dict) else k),
+        data["pf_stages"] = [{"name": (v.get("name") if isinstance(v, dict) else k),
                               "status": (v.get("status") if isinstance(v, dict) else "todo"),
                               "note": ((v.get("note") or v.get("error") or "") if isinstance(v, dict) else "")}
                              for k, v in sts.items()]

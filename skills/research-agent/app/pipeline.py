@@ -490,14 +490,15 @@ def _topic_md(t):
 
 
 def _run_review(by, opts, cache):
-    """把「合格题目」提交人工审核（BPM 流程中心）。"""
+    """把「合格题目」提交人工审核（BPM 流程中心）——**可选环节**：默认不送审，
+    由用户在界面上主动勾选「提交人工审批」后才发起。"""
     t = cache.get("topic") or {}
     if not t.get("topic"):
         return {"status": "skip", "note": "尚无题目，不提交审核"}
     if not t.get("qualified"):
         return {"status": "skip", "note": "题目尚未通过苏格拉底问询（不合格），**按规则不提交人工审核**"}
-    if not opts.get("auto_review", True):
-        return {"status": "skip", "note": "已按要求跳过自动提交（题目合格，可手动提交）"}
+    if not opts.get("auto_review"):
+        return {"status": "skip", "note": "未勾选「提交人工审批」——按你的设置自动继续，不送审（可随时在流程中心手动发起）"}
     defn = next((d for d in bpm.def_list(by) if d.get("name") == "论文选题审核"), None)
     if not defn:
         return {"status": "fail", "error": "找不到内置流程「论文选题审核」，请到「流程中心 → 流程设计」确认"}
@@ -552,18 +553,37 @@ def _mark_guide(by, stages):
 
 
 def run(by, opts=None):
-    """跑全流程。opts: {resume_text, query, sources, limit, collect_n, matrix_max,
-    digest_n, folder_name, auto_review, only:[stage_id], force:bool}"""
+    """跑全流程。opts: {topic, full, resume_text, query, sources, limit, collect_n,
+    matrix_max, digest_n, folder_name, auto_review, only:[stage_id], force:bool}
+
+    full=True：题目产出合格（或用户直定题目）后自动贯通「论文全流程」：
+    苏格拉底问询（沿用选题问询，不重复）→ 实验 → 论文 → 盲审修改 → 查重 → Word 终稿 → 存入「我的论文」。"""
     opts = opts or {}
     only = [x for x in (opts.get("only") or []) if x in _STAGE_BY_ID]
     force = bool(opts.get("force"))
+    full = bool(opts.get("full"))
+    given_topic = (opts.get("topic") or "").strip()
     prev = _u(by)
     stages = dict(prev.get("stages") or {})
     cache = dict(prev.get("cache") or {})
+    # 直定题目模式：题目已给定 → 不再自动定方向/定题/送审，检索直接以题目为检索式
+    if given_topic and full and not only:
+        prev_t = prev.get("topic")
+        prev_name = prev_t.get("topic") if isinstance(prev_t, dict) else (prev_t or "")
+        if prev_name and given_topic != str(prev_name).strip():
+            # 换了新题目：清空旧流程状态，防止旧文献/旧题目混入新项目
+            stages, cache = {}, {}
+        cache["direction"] = cache.get("direction") or given_topic
+        if not opts.get("query"):
+            opts["query"] = given_topic
     cache["direction"] = cache.get("direction") or prev.get("direction") or ""
     results = {}
 
     for sid in _STAGE_ORDER:
+        if given_topic and full and sid in ("direction", "socratic", "topic", "review") and not only:
+            results[sid] = stages[sid] = {"status": "skip", "ts": _now(),
+                                          "note": "题目已由用户给定，本环节跳过"}
+            continue
         st = _STAGE_BY_ID[sid]
         if only and sid not in only:
             results[sid] = stages.get(sid) or {"status": "todo"}
@@ -600,10 +620,35 @@ def run(by, opts=None):
             # 后续 AI 环节也会 blocked，不必再逐个调用
             pass
 
+    # —— full 模式：题目就绪后贯通「论文全流程」（实验→论文→盲审修改→查重→Word 终稿→入库） ——
+    pf_result = None
+    if full:
+        t = cache.get("topic") or {}
+        topic = given_topic or (t.get("topic") if isinstance(t, dict) else "")
+        if not topic:
+            results["paperflow"] = {"status": "blocked", "ts": _now(),
+                                    "error": "未能获得合格题目（需先完成苏格拉底问询定题），无法贯通论文全流程"}
+        else:
+            try:
+                import paperflow as _pf
+                pf_opts = {"topic": topic, "force": force}
+                if not given_topic and isinstance(t, dict) and (t.get("qa") or []):
+                    # 沿用选题阶段的逐条问询，避免对同一题目重复问询
+                    pf_opts["inherit_qa"] = t.get("qa") or []
+                    pf_opts["inherit_claims"] = t.get("innovations") or []
+                pf_result = _pf.run(by, pf_opts)
+                results["paperflow"] = {"status": "ok", "ts": _now(),
+                                        "note": "论文全流程已贯通执行（阶段明细见论文阶段表）"}
+            except Exception as e:
+                pf_result = {"ok": False, "error": "论文全流程执行异常：%s" % str(e)[:200]}
+                results["paperflow"] = {"status": "fail", "ts": _now(),
+                                        "error": pf_result["error"]}
+
     data = {
         "stages": stages,
         "cache": _slim_cache(cache),
-        "topic": cache.get("topic") or prev.get("topic"),
+        "topic": cache.get("topic") or ({"topic": given_topic, "qualified": True}
+                                        if given_topic else None) or prev.get("topic"),
         "direction": cache.get("direction") or "",
         "query": cache.get("query") or "",
         "review_inst": cache.get("review_inst") or "",
@@ -614,6 +659,7 @@ def run(by, opts=None):
     return {"ok": True, "stages": state(by)["stages"], "results": results,
             "topic": data["topic"], "direction": data["direction"],
             "review_inst": data["review_inst"], "guide_steps": guide,
+            "paperflow": pf_result,
             "report_md": report_md(state(by)), "cache": state(by)["cache_counts"]}
 
 
