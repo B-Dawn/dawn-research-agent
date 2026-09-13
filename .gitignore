@@ -8,3 +8,7 @@ exe-build/
 profile/
 *.docx
 *.zip
+
+# 运行时生成（docx 兜底脚本与中间文件）
+_docx_build.py
+_docx_src.md
