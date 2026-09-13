@@ -56,7 +56,7 @@ ADMIN_ONLY_APIS = ("model_set", "model_profiles")
 
 STATIC_DIR = HERE
 INDEX_FILE = os.path.join(STATIC_DIR, "index.html")
-APP_VERSION = "1.7.1"  # 版本号唯一来源：改这里，页面（标题/登录页/侧栏）自动同步
+APP_VERSION = "1.8.0"  # 版本号唯一来源：改这里，页面（标题/登录页/侧栏）自动同步
 APPJS_FILE = os.path.join(STATIC_DIR, "app.js")
 
 
@@ -1391,16 +1391,27 @@ def api_dataset(params):
 
 
 def api_model_list(params):
-    """对话模型选择：列出可用预设与各自 Key 状态。"""
+    """对话模型选择：**已保存的配置** + 内置预设，各自标注 Key 状态与是否当前。"""
     cfg = model.load_cfg()
+    raw = model._read_raw()
+    aid = raw.get("active_id") or cfg.get("active_id") or ""
+    has_profiles = bool(raw.get("profiles") or [])
     out = []
+    for p in (raw.get("profiles") or []):
+        out.append({"id": "profile:" + str(p.get("id") or ""),
+                    "label": (p.get("name") or "未命名配置"),
+                    "saved": True,
+                    "is_current": p.get("id") == aid,
+                    "has_key": bool(p.get("api_key")),
+                    "need_key": (p.get("backend") or "openai") == "openai"})
     for name, p in model.PRESETS.items():
-        out.append({"id": name, "label": p["label"],
-                    "is_current": cfg.get("preset") == name,
+        out.append({"id": name, "label": p["label"], "saved": False,
+                    "is_current": (not has_profiles) and cfg.get("preset") == name,
                     "has_key": bool(cfg.get("api_key")) if p["backend"] == "openai" else True,
                     "need_key": p["backend"] == "openai"})
     return {"ok": True, "models": out,
-            "current": cfg.get("preset", "hunyuan")}
+            "current": aid or cfg.get("preset", "hunyuan"),
+            "current_label": (cfg.get("profile_name") or cfg.get("model") or "")}
 
 
 # 我的论文：Word 导入（base64）与文件保存

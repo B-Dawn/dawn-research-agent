@@ -23,6 +23,7 @@ import time
 import model_bridge as model
 import workbench as wb
 import builtin
+import papertpl
 import team_store as store
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -44,6 +45,7 @@ STAGES = [
     {"id": "exp_script", "name": "生成自动化实验脚本", "step": "s5"},
     {"id": "exp_run", "name": "本地训练与评估", "step": "s5"},
     {"id": "exp_analyze", "name": "结果分析", "step": "s5"},
+    {"id": "assets", "name": "图表与参考文献", "step": "s5"},
     {"id": "paper_gen", "name": "论文初稿生成", "step": "s6"},
     {"id": "review", "name": "模拟盲审", "step": "s6"},
     {"id": "revise", "name": "按意见修改", "step": "s6"},
@@ -103,6 +105,9 @@ def state(by):
             "round": u.get("round") or 0, "scores": u.get("scores") or [],
             "outputs": u.get("outputs") or {}, "done": u.get("done") or False,
             "gate": (u.get("cache") or {}).get("gate_report") or {},
+            "format": (u.get("cache") or {}).get("format_report") or {},
+            "assets": {"figures": len((u.get("cache") or {}).get("figures") or []),
+                       "refs": len((u.get("cache") or {}).get("refs") or [])},
             "dedup": (u.get("cache") or {}).get("dedup_report") or {},
             "mypaper_id": (u.get("cache") or {}).get("mypaper_id") or ""}
 
@@ -761,6 +766,37 @@ def _run_exp_analyze(by, opts, cache):
     return {"status": "ok", "note": "结果分析完成（%d 字）" % len(reply), "detail": reply[:600]}
 
 
+# ================================================================ ⑤b 图表与参考文献
+def _run_assets(by, opts, cache):
+    """从真实结果出图（matplotlib/300dpi）+ 从文献库取真实参考文献，供论文引用与终稿版式使用。"""
+    res = cache.get("results")
+    if not res:
+        return {"status": "fail", "error": "没有实验结果，无法出图"}
+    figs = []
+    try:
+        figs = papertpl.figures(res, os.path.join(_OUT_DIR, "figures"))
+    except Exception as e:
+        cache["fig_error"] = str(e)[:200]
+    rl = []
+    try:
+        rl = papertpl.refs(by, limit=20)
+    except Exception as e:
+        cache["ref_error"] = str(e)[:200]
+    cache["figures"] = figs
+    cache["refs"] = rl
+    if not figs and not rl:
+        return {"status": "warn",
+                "note": "未能生成图或参考文献（出图依赖 matplotlib；参考文献依赖文献库/调研记录）"}
+    note = "已生成 %d 张结果图（300dpi）与 %d 条可引用文献" % (len(figs), len(rl))
+    if not figs:
+        note += "；出图失败：" + str(cache.get("fig_error") or "")[:80]
+    if not rl:
+        note += "；文献库与调研记录为空，参考文献将只保留文中已列条目"
+    return {"status": "ok", "note": note,
+            "detail": "\n".join(["- " + f["caption"] for f in figs] +
+                                (["参考条目："] + rl[:6] if rl else []))}
+
+
 # ================================================================ ⑥ 论文生成
 def _paper_sections(topic, plan):
     """论文章节提示随题目与实验方案自适应（不预设技术路线）。"""
@@ -772,11 +808,12 @@ def _paper_sections(topic, plan):
         ("intro", "引言（1. 背景与动机：围绕题目的应用场景与核心问题；"
                   "2. 现有不足（与问询 key_claims 对齐）；3. 本文贡献 3–4 条；4. 组织结构）。"),
         ("related", "相关工作（围绕题目涉及的 3 条技术主线归纳，指出各自局限并引出本文动机。"
-                    "文献用「作者-年份-期刊风格」的**占位条目**[1][2]…并在段末注明：引用清单需作者用真实文献库替换，不得保留占位符投稿）。"),
+                    "**必须使用我给出的「可引用文献」清单，用 [编号] 引用；不得编造清单之外的文献，也不要写占位符**）。"),
         ("method", "方法（系统总览；按方案逐个形式化组件：%s；组件间的连接关系与整体流程；"
                    "复杂度或开销分析。公式用 LaTeX 记号，与实验脚本实现严格一致，不得引入脚本中不存在的机制）。" % comps),
         ("experiments", "实验（设置：数据生成参数、种子、指标定义与评估协议——协议描述必须与实验脚本一致；"
                         "主表：方案中全部模型/基线/消融的指标均值±std——**只允许用我提供的真实数字**；"
+                        "**必须按编号引用可用插图（如「如图1所示」）并在引用处单独一行写 ![](图片文件名)**；"
                         "结果讨论要回应题目主张）。"),
         ("conclusion", "结论与未来工作（总结贡献、局限：仿真数据/单机规模/方法边界，"
                        "未来：真实数据集、更大规模、部署验证）。"),
@@ -794,13 +831,20 @@ def _run_paper_gen(by, opts, cache):
         return {"status": "fail", "error": "缺少题目或实验结果，无法写论文"}
     parts, ok_n = [], 0
     plan = cache.get("exp_plan") or {}
+    figs = cache.get("figures") or []
+    rl = cache.get("refs") or []
+    fig_txt = "\n".join("- %s（图片文件名 %s）" % (f["caption"], os.path.basename(f["path"]))
+                        for f in figs) or "（无）"
+    ref_txt = "\n".join(rl) or "（无可用文献，参考文献节可留待作者补充）"
     ctx = ("题目：%s\n\n问询结论：\n%s\n\n实验方案：%s\n\n真实实验结果（唯一允许引用的数字来源）：\n%s\n\n"
-           "结果分析（可复用其表述）：\n%s\n\n个人画像：\n%s"
+           "结果分析（可复用其表述）：\n%s\n\n个人画像：\n%s\n\n"
+           "可用插图（正文必须按编号引用，如「如图1所示」，并在引用处插入一行 ![](图片文件名)）：\n%s\n\n"
+           "可引用文献（用 [编号] 引用，**不得编造清单之外的参考文献**；参考文献节只列这些条目）：\n%s"
            % (topic,
               "\n".join("Q:%s A:%s" % (x["q"][:60], x["a"][:100]) for x in qa[:6]),
               json.dumps(plan, ensure_ascii=False)[:1200],
               json.dumps(res.get("aggregate") or {}, ensure_ascii=False)[:1800],
-              analysis[:1500], _profile_md() or "（无）"))
+              analysis[:1500], _profile_md() or "（无）", fig_txt, ref_txt))
     for key, ask in _paper_sections(topic, plan):
         try:
             reply = _ai("%s\n\n请撰写论文章节：%s\n要求：学术中文、具体、与实验实现一致、"
@@ -815,6 +859,25 @@ def _run_paper_gen(by, opts, cache):
     if not ok_n:
         return {"status": "fail", "error": "论文各节均生成失败"}
     md = "# %s\n\n%s" % (topic, "\n\n".join(parts))
+    # —— 期刊版式要求英文摘要与关键词：缺则补一次翻译（确定性触发，单次调用）——
+    if not re.search(r"^#{1,3}\s*Abstract", md, re.I | re.M) and model.status()["ok"]:
+        try:
+            src = re.search(r"##\s*摘要\s*\n+(.{80,1400})", md, re.S)
+            if src:
+                en = _ai("请把下面的中文摘要与关键词译成学术英文，只输出两行：\n"
+                         "Abstract: <180-250 词的英文摘要>\n"
+                         "Index Terms: <5-7 个英文关键词，逗号分隔>\n\n" + src.group(1)[:1400],
+                         system="你是学术英文翻译，只输出要求的两行，不要解释。",
+                         max_tokens=900, temperature=0.2, skill="evidence-first")
+                m2 = re.search(r"Abstract\s*[:：]\s*(.+?)(?:\n|$)", en, re.S)
+                m3 = re.search(r"Index\s*Terms\s*[:：]\s*(.+?)(?:\n|$)", en, re.S)
+                if m2:
+                    md += "\n\n## Abstract\n\n" + m2.group(1).strip()
+                if m3:
+                    md += "\n\n## Index Terms\n\n" + m3.group(1).strip()
+                parts.append("（已自动补英文摘要）")
+        except Exception as e:
+            cache["en_abs_error"] = str(e)[:150]
     cache["paper_md"] = md
     p = _write_out("paper_draft.md", md)
     # 内置门禁：初稿即检查（占位/污染/数字溯源），问题在报告里显式暴露
@@ -1062,14 +1125,25 @@ def _run_final(by, opts, cache):
         return {"status": "fail", "error": "没有终稿可导出"}
     # —— 内置门禁（artifact-hygiene）：交付前确定性清理正文污染 ——
     md, hyg_stat = builtin.sanitize_md(md)
+    # —— 资产补齐：缺图注则补入实验节，参考文献节替换为真实条目 ——
+    figs = cache.get("figures") or []
+    rl = cache.get("refs") or []
+    tbl = papertpl.main_table(cache.get("results"))
+    md = papertpl.normalize(md, figs, rl, tbl)
+    md, hyg2 = builtin.sanitize_md(md)
     cache["paper_md"] = md
     cache["sanitize_stat"] = hyg_stat
     p_md = _write_out("paper_final.md", md)
-    # 简易 Markdown → DOCX（python-docx，段落级转换，够盲审终稿用）
+    # —— 期刊版式导出（A4/页边距/字体/编号/图表/参考文献）——
     docx_path = ""
+    fmt = {}
     try:
         docx_path = os.path.join(_OUT_DIR, "paper_final.docx")
-        _md_to_docx(md, docx_path)
+        _, stats = papertpl.build(md, docx_path, cache.get("results"), figs, rl)
+        fmt = papertpl.check(docx_path, md, figs, rl)
+        cache["format_report"] = fmt
+        cache["format_stats"] = stats
+        _write_out("format_report.json", json.dumps(fmt, ensure_ascii=False, indent=1))
     except Exception as e:
         docx_path = ""
         cache["docx_error"] = str(e)[:200]
@@ -1079,15 +1153,24 @@ def _run_final(by, opts, cache):
     _write_out("gate_report.json", json.dumps(gate, ensure_ascii=False, indent=1))
     cache["final_outputs"] = {"md": p_md, "docx": docx_path}
     hyg, num = gate["hygiene"], gate["numbers"]
-    note = "终稿已导出：%s%s｜卫生：%s｜数字溯源：%s" % (
+    f_ok = (fmt.get("ok") if fmt else False)
+    note = "终稿已导出：%s%s｜卫生：%s｜数字溯源：%s｜期刊版式：%s" % (
         os.path.basename(p_md), (" + " + os.path.basename(docx_path)) if docx_path else "",
-        hyg["note"], num["note"])
+        hyg["note"], num["note"],
+        ("✅ %d 图 / %d 表 / %d 条参考文献" % ((fmt.get("stats") or {}).get("pictures", 0),
+                                            (fmt.get("stats") or {}).get("tables", 0),
+                                            (fmt.get("stats") or {}).get("refs", 0)))
+        if f_ok else ("⚠ " + "；".join((fmt.get("issues") or [])[:2]) if fmt else "未生成"))
     return {"status": "ok", "note": note,
-            "detail": "字数：%d；评审轮次：%d；清理：去栅栏 %d / 去回显 %d / 合并重复标题 %d"
+            "detail": "字数：%d；评审轮次：%d；清理：去栅栏 %d / 去回显 %d / 合并重复标题 %d；"
+                      "版式自检：图 %d / 表 %d / 参考文献 %d 条"
             % (len(md), len(cache.get("review_history") or []),
                hyg_stat.get("removed_fences", 0), hyg_stat.get("removed_echoes", 0),
-               hyg_stat.get("dedup_titles", 0)),
-            "gate": gate}
+               hyg_stat.get("dedup_titles", 0),
+               (fmt.get("stats") or {}).get("pictures", 0),
+               (fmt.get("stats") or {}).get("tables", 0),
+               (fmt.get("stats") or {}).get("refs", 0)),
+            "gate": gate, "format": fmt}
 
 
 # ================================================================ ⑨ 查重与改写
@@ -1236,7 +1319,8 @@ def _run_deposit(by, opts, cache):
 
 _RUNNERS = {
     "socratic": _run_socratic, "exp_plan": _run_exp_plan, "exp_script": _run_exp_script,
-    "exp_run": _run_exp_run, "exp_analyze": _run_exp_analyze, "paper_gen": _run_paper_gen,
+    "exp_run": _run_exp_run, "exp_analyze": _run_exp_analyze, "assets": _run_assets,
+    "paper_gen": _run_paper_gen,
     "review": _run_review, "revise": _run_revise, "dedup": _run_dedup,
     "final": _run_final, "deposit": _run_deposit,
 }
@@ -1284,7 +1368,7 @@ def run(by, opts=None):
         if not force and (stages.get(sid) or {}).get("status") == "ok":
             continue
         # 依赖守门
-        if sid in ("exp_plan", "exp_script", "exp_run", "exp_analyze", "paper_gen",
+        if sid in ("exp_plan", "exp_script", "exp_run", "exp_analyze", "assets", "paper_gen",
                    "dedup", "final", "deposit") \
                 and (stages.get("socratic") or {}).get("status") != "ok":
             results[sid] = stages[sid] = {"status": "blocked", "ts": _now(),

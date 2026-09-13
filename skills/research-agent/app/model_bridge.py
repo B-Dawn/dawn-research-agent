@@ -117,14 +117,40 @@ def apply_preset(name):
             "base_url": p["base_url"], "model": p["model"]}
 
 
+def _read_raw():
+    if os.path.isfile(_MODEL_FILE):
+        try:
+            with open(_MODEL_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return {}
+
+
 def cfg_for_preset(name):
-    """按预设派生一份临时配置（不落盘）：沿用已存的 api_key，切换 base_url/model/backend。
-    用于对话中按需选择模型。name 无效或为空返回 None（用全局配置）。"""
-    if not name or name not in PRESETS:
+    """按预设或**已保存配置**派生一份临时配置（不落盘）。name 支持：
+    - ""（空）→ None：用全局配置
+    - 预设名（如 deepseek）：沿用已存 Key，切 base_url/model/backend
+    - "profile:<id>" 或直接给配置 id：整套使用该已保存配置（Key/base_url/model）"""
+    if not name:
         return None
-    cfg = load_cfg()
-    cfg.update(apply_preset(name))
-    return cfg
+    name = str(name).strip()
+    if name.startswith("profile:"):
+        name = name.split(":", 1)[1]
+    if name in PRESETS:
+        cfg = load_cfg()
+        cfg.update(apply_preset(name))
+        return cfg
+    for p in (_read_raw().get("profiles") or []):
+        if p.get("id") == name:
+            cfg = load_cfg()
+            for k in ("backend", "base_url", "api_key", "model"):
+                if p.get(k):
+                    cfg[k] = p[k]
+            cfg["preset"] = p.get("preset") or "custom"
+            cfg["profile_name"] = p.get("name") or ""
+            return cfg
+    return None
 
 
 def save_cfg(cfg):

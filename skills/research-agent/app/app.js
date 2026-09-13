@@ -379,6 +379,7 @@ function chatWelcome() {
     "**审批**\n" +
     "- 我的待办 / 我发起的流程 / 我的抄送 / 发起审批\n\n" +
     "输入「你会什么」查看全部可用工具；复杂多步任务可用 /智能模式 强制执行。";
+  addAgent(md);           // ← 修复：此前只拼接字符串、从未渲染，导致对话页初始为空白
 }
 async function sendChat() {
   if (chatting) return;
@@ -1107,9 +1108,13 @@ async function refreshChatSelectors() {
     const m = await post("model_list", {});
     if (m.ok) {
       const sel = $("chat-model"), cur = sel.value;
-      sel.innerHTML = '<option value="">全局配置（默认）</option>' +
-        m.models.map(x => '<option value="' + x.id + '">' + esc(x.label) +
-          (x.need_key && !x.has_key ? "（未配 Key）" : "") + (x.is_current ? " ★" : "") + '</option>').join("");
+      const saved = (m.models || []).filter(x => x.saved);
+      const preset = (m.models || []).filter(x => !x.saved);
+      const opt = x => '<option value="' + esc(x.id) + '">' + esc(x.label) +
+        (x.need_key && !x.has_key ? "（未配 Key）" : "") + (x.is_current ? "　✓ 当前" : "") + '</option>';
+      sel.innerHTML = '<option value="">当前配置（默认）</option>' +
+        (saved.length ? '<optgroup label="已保存的配置">' + saved.map(opt).join("") + '</optgroup>' : "") +
+        '<optgroup label="内置预设">' + preset.map(opt).join("") + '</optgroup>';
       if (cur) sel.value = cur;
     }
   } catch (e) {}
@@ -2244,9 +2249,11 @@ async function refreshChatModelBadge() {
   if (!el) return;
   const r = await post("model_status", {});
   if (!r) return;
-  const cur = ($("chat-model") || {}).value || "";
+  const sel = $("chat-model") || {};
+  const cur = sel.value || "";
   if (cur) {
-    el.innerHTML = '<span style="color:var(--muted)">本次对话使用：</span><b>' + esc(cur) + '</b>' +
+    const label = (sel.selectedOptions && sel.selectedOptions[0]) ? sel.selectedOptions[0].textContent : cur;
+    el.innerHTML = '<span style="color:var(--muted)">本次对话使用：</span><b>' + esc(label) + '</b>' +
       '<span style="color:var(--muted)">（临时切换，不影响已保存配置）</span>';
   } else {
     renderSavedModel(r, "chat-curmodel", false);
