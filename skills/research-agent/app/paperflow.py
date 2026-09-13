@@ -396,7 +396,7 @@ def _run_exp_plan(by, opts, cache):
     cache["exp_plan"] = data
     return {"status": "ok", "note": "实验方案已生成（%d 基线 / %d 消融 / 种子 %s）"
             % (len(data.get("baselines") or []), len(data.get("ablations") or []),
-               data.get("data", {}).get("nodes", "?")),
+               data.get("seeds") or "?"),
             "detail": json.dumps(data, ensure_ascii=False)[:1500]}
 
 
@@ -1161,14 +1161,15 @@ def _run_revise(by, opts, cache):
                       system="你是论文修改专家。只输出章节正文，不要解释。", max_tokens=2200, temperature=0.3,
                       skill="adversarial-review")
             out = out.strip()
-            # 防截断：改写结果明显变短（<60%）时保留原文
-            if len(out) >= 0.6 * len(body):
+            # 防截断 + 防膨胀：改写结果明显变短（<60%）或明显注水（>150%）时保留原文，
+            # 避免弱模型在修订时逐轮"重写扩充"，导致论文字数指数膨胀、盲审分数不升反降。
+            if 0.6 * len(body) <= len(out) <= 1.5 * len(body):
                 revised.append(out)
                 notes.append("✓ %s" % s["title"])
                 ok_n += 1
             else:
                 revised.append(body)
-                notes.append("⚠ %s（改写过短，保留原文）" % s["title"])
+                notes.append("⚠ %s（改写过短或过度膨胀，保留原文）" % s["title"])
         except Exception as e:
             revised.append(body)
             notes.append("⚠ %s（修订失败保留原文：%s）" % (s["title"], str(e)[:80]))
