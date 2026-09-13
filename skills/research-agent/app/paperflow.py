@@ -1016,23 +1016,30 @@ def _run_paper_gen(by, opts, cache):
               json.dumps(res.get("aggregate") or {}, ensure_ascii=False)[:1800],
               analysis[:1500], _profile_md() or "（无）", fig_txt, ref_txt))
     for key, ask in _paper_sections(topic, plan):
+        lang = (opts.get("lang") or "zh").strip().lower()
+        en = lang == "en"
+        inst = ("学术英文" if en else "学术中文")
+        sysp = ("You are a computer-science paper writer (academic English)." if en
+                else "你是计算机领域论文写手（中文）。")
+        head = "## " + (_sec_name_en(key) if en else _sec_name(key))
         try:
-            reply = _ai("%s\n\n请撰写论文章节：%s\n要求：学术中文、具体、与实验实现一致、"
+            reply = _ai("%s\n\n请撰写论文章节：%s\n要求：%s、具体、与实验实现一致、"
                         "不编造数据与文献（引用只用上面给出的可引用清单，用 [编号] 标注；"
                         "清单里没有的文献一律不许出现）。输出 Markdown。"
-                        % (ctx, ask), system="你是计算机领域论文写手（中文）。",
+                        % (ctx, ask, inst), system=sysp,
                         skill=["evidence-first", "refs-traceable", "discipline-routing"],
                         max_tokens=3000)
-            parts.append("## %s\n\n%s" % (_sec_name(key), reply))
+            parts.append("%s\n\n%s" % (head, reply))
             ok_n += 1
             cache["paper_" + key] = reply
         except Exception as e:
-            parts.append("## %s\n\n（本节生成失败：%s——可重跑 paper_gen 补齐）" % (_sec_name(key), e))
+            parts.append("%s\n\n（本节生成失败：%s——可重跑 paper_gen 补齐）" % (head, e))
     if not ok_n:
         return {"status": "fail", "error": "论文各节均生成失败"}
     md = "# %s\n\n%s" % (topic, "\n\n".join(parts))
-    # —— 期刊版式要求英文摘要与关键词：缺则补一次翻译（确定性触发，单次调用）——
-    if not re.search(r"^#{1,3}\s*Abstract", md, re.I | re.M) and model.status()["ok"]:
+    lang = (opts.get("lang") or "zh").strip().lower()
+    # —— 期刊版式要求英文摘要与关键词：中文模式缺则补翻译；英文模式不补（正文即英文）——
+    if lang != "en" and not re.search(r"^#{1,3}\s*Abstract", md, re.I | re.M) and model.status()["ok"]:
         try:
             src = re.search(r"##\s*摘要\s*\n+(.{80,1400})", md, re.S)
             if src:
@@ -1069,6 +1076,11 @@ def _run_paper_gen(by, opts, cache):
 def _sec_name(key):
     return {"title_abstract": "摘要", "intro": "1 引言", "related": "2 相关工作",
             "method": "3 方法", "experiments": "4 实验", "conclusion": "5 结论"}.get(key, key)
+
+
+def _sec_name_en(key):
+    return {"title_abstract": "Abstract", "intro": "1 Introduction", "related": "2 Related Work",
+            "method": "3 Method", "experiments": "4 Experiments", "conclusion": "5 Conclusion"}.get(key, key)
 
 
 # ================================================================ ⑦ 盲审 / ⑧ 修改
@@ -1168,9 +1180,9 @@ def _run_revise(by, opts, cache):
         t = s["title"] + s["body"][:400]
         if any(w in comments for w in (s["title"].strip(" #").split()[0] if s["title"].strip(" #").split() else "")):
             hot_idx.add(i)
-        if re.search(r"摘要|Abstract", s["title"]) or re.search(r"引言", s["title"]) \
-                or re.search(r"结论", s["title"]) or re.search(r"实验", s["title"]) \
-                or re.search(r"方法", s["title"]):
+        if re.search(r"摘要|Abstract", s["title"]) or re.search(r"引言|Introduction", s["title"]) \
+                or re.search(r"结论|Conclusion", s["title"]) or re.search(r"实验|Experiments", s["title"]) \
+                or re.search(r"方法|Method", s["title"]) or re.search(r"相关工作|Related Work", s["title"]):
             hot_idx.add(i)
     for i, s in enumerate(secs):
         body = (s["title"] + "\n\n" + s["body"]).strip()
@@ -1312,7 +1324,8 @@ def _run_final(by, opts, cache):
     fmt = {}
     try:
         docx_path = os.path.join(_OUT_DIR, "paper_final.docx")
-        _, stats = papertpl.build(md, docx_path, cache.get("results"), figs, rl)
+        lang = (opts.get("lang") or "zh").strip().lower()
+        _, stats = papertpl.build(md, docx_path, cache.get("results"), figs, rl, lang=lang)
         fmt = papertpl.check(docx_path, md, figs, rl)
         cache["format_report"] = fmt
         cache["format_stats"] = stats
@@ -1528,6 +1541,10 @@ def run(by, opts=None):
         cache.get("refined_topic") or cache.get("topic") or new_topic or "",
         cache.get("key_claims") or [])
     cache["need_exp"] = need_exp
+    # 论文语言：优先本次 opts，其次沿用上次缓存（断点续跑保持一致）
+    if opts.get("lang"):
+        cache["lang"] = str(opts["lang"]).strip()
+    opts["lang"] = cache.get("lang") or "zh"
     results = {}
     try:
         _planned = only or [x for x in _STAGE_ORDER

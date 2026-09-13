@@ -659,6 +659,9 @@ def run(by, opts=None):
                 # 本文不涉及实验（纯理论/综述等）：用户勾选或题目判定后跳过实验环节
                 if opts.get("no_exp"):
                     pf_opts["no_exp"] = True
+                # 论文语言（zh 中文 / en 英文，供英文会议如 IIHMSP 使用）
+                if opts.get("lang"):
+                    pf_opts["lang"] = str(opts["lang"]).strip()
                 if not given_topic and isinstance(t, dict) and (t.get("qa") or []):
                     # 沿用选题阶段的逐条问询，避免对同一题目重复问询
                     pf_opts["inherit_qa"] = t.get("qa") or []

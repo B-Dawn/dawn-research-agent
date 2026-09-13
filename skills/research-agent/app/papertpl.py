@@ -32,6 +32,10 @@ SPEC_LABEL = ("期刊论文通用版式（中文期刊/学报）：A4，页边�
               "正文宋体五号、首行缩进2字符、行距1.25；一级标题黑体小四、二级黑体五号；"
               "图表居中并带「图N/表N」题注；参考文献宋体五号、悬挂缩进。")
 
+# 英文论文（国际会议如 Springer/IEEE）：正文/标题改用 Times New Roman，其余版式沿用
+_EN_FONT = "Times New Roman"
+_EN_MODE = False  # build(lang="en") 时置 True，_para/_set_run 据此把 ascii/hAnsi 字体切到英文
+
 
 # ---------------------------------------------------------------- 解析 Markdown
 def _split_sections(md):
@@ -329,8 +333,9 @@ def _para(doc, text, kind="body", align=None, indent=True, spacing=LINE_SPACING)
         p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
     cn, size = SPEC.get(kind, SPEC["body"])
     run = p.add_run(text)
-    _set_run(run, cn, size, bold=(kind in ("h1", "h2")),
-             en=(SPEC["en"][0] if kind.startswith("en") else None))
+    # 英文模式：ascii/hAnsi 统一用 Times New Roman，eastAsia 仍用中文字体兜底
+    en_font = _EN_FONT if _EN_MODE else (SPEC["en"][0] if kind.startswith("en") else None)
+    _set_run(run, cn, size, bold=(kind in ("h1", "h2")), en=en_font)
     if kind == "body":
         from docx.shared import Pt
         fmt.first_line_indent = Pt(size * 2)
@@ -372,8 +377,10 @@ def _md_table_to_rows(block):
 
 
 def build(md, out_path, results=None, fig_list=None, ref_list=None,
-          authors="作者姓名（请填写）", affil="（单位，城市 邮编）"):
-    """按期刊版式生成 docx。返回 (path, stats)。"""
+          authors="作者姓名（请填写）", affil="（单位，城市 邮编）", lang="zh"):
+    """按期刊版式生成 docx。返回 (path, stats)。lang="en" 时正文/标题用 Times New Roman。"""
+    global _EN_MODE
+    _EN_MODE = (lang == "en")
     from docx import Document
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.shared import Cm, Pt

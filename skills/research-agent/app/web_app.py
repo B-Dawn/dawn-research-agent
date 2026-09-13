@@ -1252,6 +1252,7 @@ def api_pipeline(params):
             "folder_name": params.get("folder_name") or "",
             "auto_review": bool(params.get("auto_review")),   # 审批改为主动选择：默认不送审
             "no_exp": bool(params.get("no_exp")),             # 本文不涉及实验（纯理论/综述等）
+            "lang": (params.get("lang") or "zh").strip(),    # 论文语言 zh/en（英文会议用 en）
             "only": params.get("only") or [],
             "force": bool(params.get("force")),
         }

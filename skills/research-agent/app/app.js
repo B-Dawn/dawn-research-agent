@@ -981,6 +981,7 @@ $("pl-run").addEventListener("click", () => plRun({
   collect_n: +$("pl-collect").value || 30, digest_n: +$("pl-digest").value || 3,
   auto_review: !!($("pl-need-review") || {}).checked,
   no_exp: !!($("pl-no-exp") || {}).checked,
+  lang: ($("pl-lang") || {}).value || "zh",
   force: true }, "一键全流程（贯通终稿入库）"));
 $("pl-resume-btn").addEventListener("click", () => plRun({ full: true }, "继续全流程"));
 $("pl-reset").addEventListener("click", async () => {
