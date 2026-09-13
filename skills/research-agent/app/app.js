@@ -3197,11 +3197,15 @@ function renderLive(d) {
 let _biLoaded = false, _biBound = false;
 async function bootBuiltin() {
   if (!_biBound && $("bi-gate")) { _biBound = true; $("bi-gate").addEventListener("click", biGate); }
-  if (_biLoaded) return;
   const r = await post("builtin", { action: "state" });
   if (!r || !r.ok) { if ($("bi-list")) $("bi-list").innerHTML = '<p class="chat-hint">加载失败</p>'; return; }
+  renderBuiltinReadiness(r.readiness);
+  if (_biLoaded) return;
   _biLoaded = true;
   if ($("bi-meta")) $("bi-meta").innerHTML = renderMarkdown((r.meta_principles || []).map(x => "- " + x).join("\n"));
+  renderBuiltinWorkflow(r.workflow);
+  renderBuiltinBoundaries(r.boundaries);
+  renderBuiltinCatalog(r.catalog);
   if ($("bi-list")) {
     $("bi-list").innerHTML = "<h3 style='margin:12px 0 6px'>内置技能 " + (r.count || 0) + " 条</h3>" +
       (r.skills || []).map(s =>
@@ -3216,22 +3220,90 @@ async function bootBuiltin() {
   }
 }
 async function biGate() {
-  setStatus("bi-status", "门禁体检中（占位符 / 数字溯源 / 正文污染，纯确定性检查）…");
+  setStatus("bi-status", "门禁体检中（占位符 / 数字溯源 / 正文污染 / 引用 / 图表，纯确定性检查）…");
   const r = await post("builtin", { action: "gate" });
   if (!r || !r.ok) { setStatus("bi-status", (r && r.error) || "体检失败", "err"); return; }
   const g = r.gate || {};
+  renderBuiltinReadiness(r.readiness);
   const line = (t, o) => "### " + t + " " + (o.ok ? "✅ 通过" : "⚠️ 待处理") + "\n\n" + (o.note || "") +
     (o.hits && o.hits.length ? "\n\n命中：`" + o.hits.join("、") + "`" : "") +
     (o.unsourced && o.unsourced.length ? "\n\n无来源数字：`" + o.unsourced.join("、") + "`" : "") +
+    (o.missing && o.missing.length ? "\n\n缺失图文件：`" + o.missing.join("、") + "`" : "") +
     (o.dup_titles && o.dup_titles.length ? "\n\n重复标题：" + o.dup_titles.join("、") : "");
   if ($("bi-gate-out")) {
     $("bi-gate-out").innerHTML = renderMarkdown([
       line("正文卫生 artifact-hygiene", g.hygiene || {}),
       line("数字溯源 evidence-first", g.numbers || {}),
-      line("占位符 no-placeholder-plan", g.plan || {})].join("\n\n"));
+      line("占位符 no-placeholder-plan", g.plan || {}),
+      line("引用可溯源 refs-traceable", g.refs || {}),
+      line("图表可溯源 figure-integrity", g.figures || {})].join("\n\n"));
   }
-  const okAll = (g.hygiene || {}).ok && (g.numbers || {}).ok && (g.plan || {}).ok;
-  setStatus("bi-status", okAll ? "全部通过" : "有项目待处理（详见下方）", okAll ? "ok" : "warn");
+  const okAll = ["hygiene", "numbers", "plan", "refs", "figures"]
+    .every(k => (g[k] || {}).ok);
+  setStatus("bi-status", okAll ? "五项全部通过" : "有项目待处理（详见下方）", okAll ? "ok" : "warn");
+}
+
+// —— 六步工作流 / 前置门槛 / AI 边界 / 外部 Skill 清单（只读展示）——
+function renderBuiltinWorkflow(w) {
+  if (!$("bi-flow")) return;
+  if (!w || !(w.steps || []).length) { $("bi-flow").innerHTML = '<p class="chat-hint">（暂无）</p>'; return; }
+  const head = w.source ? '<p class="chat-hint">来源：' + esc(w.source) + '｜主张：' + esc(w.thesis || "") + '</p>' : "";
+  const rows = (w.steps || []).map(s =>
+    '<div class="card" style="box-shadow:none;border:1px solid var(--border);margin:0 0 8px">' +
+    '<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px">' +
+      '<span class="chip" style="flex:0 0 auto">' + s.no + '</span>' +
+      '<b>' + esc(s.name) + '</b>' +
+      (s.stage ? '<span style="font-weight:400;color:var(--muted);font-size:12px">' + esc(s.stage) + '</span>' : "") +
+    '</div>' +
+    '<div class="md" style="font-size:13px">' +
+      '<div><b>AI 做什么：</b>' + esc(s.ai || "") + '</div>' +
+      '<div><b>人做什么：</b>' + esc(s.human || "") + '</div>' +
+      '<div><b>关键要求：</b>' + esc(s.key || "") + '</div>' +
+    '</div>' +
+    ((s.skills || []).length
+      ? '<div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">' +
+        s.skills.map(k => '<span class="chip">' + esc(k) + '</span>').join("") + '</div>'
+      : "") +
+    '</div>').join("");
+  $("bi-flow").innerHTML = head + rows +
+    (w.final_note ? '<p class="chat-hint">' + esc(w.final_note) + '</p>' : "");
+}
+
+function renderBuiltinReadiness(rd) {
+  if (!$("bi-ready") || !rd) return;
+  const badge = rd.ok ? '<span style="color:var(--ok)">✅ 满足</span>'
+    : '<span style="color:var(--warn)">⚠️ 未满足</span>';
+  $("bi-ready").innerHTML = '<p><b>前置门槛</b> ' + badge + '　' + esc(rd.note || "") + '</p>' +
+    '<div class="md" style="font-size:13px">' +
+      '<div>文献池：<b>' + (rd.refs || 0) + '</b> 篇　（要求 ≥ ' + (rd.min_refs || 10) + ' 篇）</div>' +
+      '<div>问询轮次：<b>' + (rd.rounds || 0) + '</b> 轮　（要求 ≥ ' + (rd.min_rounds || 7) + ' 轮）</div>' +
+    '</div>' +
+    '<p class="chat-hint">进入 idea / 写作之前必须满足：先把最相关的 10–20 篇论文读透；一个 idea 至少扛过 7 轮追问。</p>';
+}
+
+function renderBuiltinBoundaries(b) {
+  if (!$("bi-bounds") || !b) return;
+  const sec = (t, arr) => (arr || []).length
+    ? '<p style="margin:8px 0 4px"><b>' + t + '</b></p><ul>' + arr.map(x => "<li>" + esc(x) + "</li>").join("") + '</ul>'
+    : "";
+  $("bi-bounds").innerHTML = sec("硬红线（自律，不得越过）", b.hard_lines) +
+    sec("AI 的边界（作者表态）", b.boundaries) +
+    sec("要避开的三个通病（现有教程）", b.anti_patterns);
+}
+
+function renderBuiltinCatalog(c) {
+  if (!$("bi-catalog") || !c) return;
+  const head = c.install_philosophy ? '<p class="chat-hint">' + esc(c.install_philosophy) + '</p>' : "";
+  const tag = a => a === "overlap" ? '<span class="chip">平台已内置替代</span>'
+    : (a === "reference" ? '<span class="chip">参考安装</span>' : "");
+  const groups = (c.groups || []).map(g =>
+    '<p style="margin:10px 0 4px"><b>' + esc(g.name) + '</b></p><ul>' +
+    (g.items || []).map(it =>
+      "<li><b>" + esc(it.name) + "</b>" + (it.app ? "　" + tag(it.app) : "") +
+      "<br><span style='font-size:12px;color:var(--muted)'>" + esc(it.note || "") +
+      (it.for ? "　｜适用：" + esc(it.for) : "") + "</span></li>").join("") + '</ul>').join("");
+  $("bi-catalog").innerHTML = head + groups +
+    '<p class="chat-hint">说明：标「平台已内置替代」的条目，破晓已用自身实现覆盖（不必再装）；标「参考安装」的按需自选。</p>';
 }
 
 

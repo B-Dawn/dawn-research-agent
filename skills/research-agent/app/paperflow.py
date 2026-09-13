@@ -151,9 +151,11 @@ def _parse_json(raw):
 
 
 def _ai(question, system=None, max_tokens=3000, temperature=0.3, skill=None):
-    """所有 AI 调用统一入口：skill=内置技能 id 时，内置思考方向强制前置（不可关闭）。"""
-    if skill:
-        system = builtin.prefix(skill) + "\n\n" + (system or "")
+    """所有 AI 调用统一入口：skill=内置技能 id（可传列表）时，内置思考方向强制前置（不可关闭）。"""
+    ids = [skill] if isinstance(skill, str) else list(skill or [])
+    if ids:
+        head = "\n\n".join(builtin.prefix(i) for i in ids)
+        system = head + "\n\n" + (system or "")
     return model.quick_ask(question, system=system, max_tokens=max_tokens,
                            temperature=temperature, timeout=300)
 
@@ -788,7 +790,7 @@ def _run_assets(by, opts, cache):
     if not figs and not rl:
         return {"status": "warn",
                 "note": "未能生成图或参考文献（出图依赖 matplotlib；参考文献依赖文献库/调研记录）"}
-    note = "已生成 %d 张结果图（300dpi）与 %d 条可引用文献" % (len(figs), len(rl))
+    note = "已生成 %d 张结果图（300dpi，由 results.json 驱动脚本渲染）与 %d 条可引用文献（来自文献库/调研记录）" % (len(figs), len(rl))
     if not figs:
         note += "；出图失败：" + str(cache.get("fig_error") or "")[:80]
     if not rl:
@@ -849,8 +851,10 @@ def _run_paper_gen(by, opts, cache):
     for key, ask in _paper_sections(topic, plan):
         try:
             reply = _ai("%s\n\n请撰写论文章节：%s\n要求：学术中文、具体、与实验实现一致、"
-                        "不编造数据与文献（文献用占位并注明）。输出 Markdown。"
-                        % (ctx, ask), system="你是计算机领域论文写手（中文）。", skill="evidence-first",
+                        "不编造数据与文献（引用只用上面给出的可引用清单，用 [编号] 标注；"
+                        "清单里没有的文献一律不许出现）。输出 Markdown。"
+                        % (ctx, ask), system="你是计算机领域论文写手（中文）。",
+                        skill=["evidence-first", "refs-traceable", "discipline-routing"],
                         max_tokens=3000)
             parts.append("## %s\n\n%s" % (_sec_name(key), reply))
             ok_n += 1
@@ -1148,16 +1152,17 @@ def _run_final(by, opts, cache):
     except Exception as e:
         docx_path = ""
         cache["docx_error"] = str(e)[:200]
-    # —— 内置门禁：卫生 + 数字溯源（写进报告，供「我的论文」与工作台查看）——
-    gate = builtin.gate_report(md, cache.get("results") or {})
+    # —— 内置门禁：卫生 + 数字溯源 + 引用可溯源 + 图表可溯源（写进报告，供「我的论文」与工作台查看）——
+    gate = builtin.gate_report(md, cache.get("results") or {}, refs=rl, figures=figs)
     cache["gate_report"] = gate
     _write_out("gate_report.json", json.dumps(gate, ensure_ascii=False, indent=1))
     cache["final_outputs"] = {"md": p_md, "docx": docx_path}
     hyg, num = gate["hygiene"], gate["numbers"]
+    rf, fg = gate.get("refs") or {}, gate.get("figures") or {}
     f_ok = (fmt.get("ok") if fmt else False)
-    note = "终稿已导出：%s%s｜卫生：%s｜数字溯源：%s｜期刊版式：%s" % (
+    note = "终稿已导出：%s%s｜卫生：%s｜数字溯源：%s｜引用：%s｜图表：%s｜期刊版式：%s" % (
         os.path.basename(p_md), (" + " + os.path.basename(docx_path)) if docx_path else "",
-        hyg["note"], num["note"],
+        hyg["note"], num["note"], rf.get("note", ""), fg.get("note", ""),
         ("✅ %d 图 / %d 表 / %d 条参考文献" % ((fmt.get("stats") or {}).get("pictures", 0),
                                             (fmt.get("stats") or {}).get("tables", 0),
                                             (fmt.get("stats") or {}).get("refs", 0)))

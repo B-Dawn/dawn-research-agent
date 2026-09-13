@@ -82,6 +82,8 @@
   button.ghost:hover{border-color:var(--accent);color:var(--accent)}
   .status{margin-top:12px;font-size:12.5px;color:var(--muted)}
   .status.ok{color:var(--ok)} .status.err{color:var(--err)} .status.warn{color:var(--warn)}
+  .chip{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11.5px;
+        background:var(--accent-soft);color:var(--accent);border:1px solid var(--border);white-space:nowrap}
   .out{margin-top:14px}
   .hidden{display:none}
   /* markdown render */
@@ -1470,13 +1472,21 @@
     <section data-pane="builtin" class="hidden">
       <div class="card">
         <h3 style="margin-top:0">内置思考方向 <span style="font-weight:400;color:var(--muted);font-size:12px">（内置技能 · 不可关闭：每个 AI 环节自动前置对应技能；产物另由确定性门禁校验，不看模型脸色）</span></h3>
-        <p class="chat-hint">方法论来源：<b>superpowers</b> 智能体技能框架（obra/superpowers），按研究/论文场景改写。三条落地机制：<b>注入</b>（各环节 system prompt 强制前置）→ <b>校验</b>（占位符 / 数字溯源 / 正文污染，确定性扫描）→ <b>展示</b>（本页只读可见）。</p>
+        <p class="chat-hint">方法论来源：<b>superpowers</b> 智能体技能框架（obra/superpowers）+ <b>同济博一《我的 Codex 论文辅助全流程》</b>（六步工作流 / 外部 Skill 清单 / AI 边界与硬红线），按研究/论文场景改写并内置。五条落地机制：<b>注入</b>（各环节 system prompt 强制前置）→ <b>校验</b>（占位符 / 数字溯源 / 正文污染 / 引用可溯源 / 图表可溯源，确定性扫描）→ <b>前置</b>（六步工作流显式登记进入条件）→ <b>展示</b>（本页只读可见）→ <b>留痕</b>（结果落盘可回查）。</p>
         <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
           <button class="run" id="bi-gate">对当前论文跑一次门禁体检</button>
           <span class="status" id="bi-status"></span>
         </div>
         <div id="bi-gate-out" class="md" style="margin-top:10px"></div>
       </div>
+      <div class="card"><h3 style="margin-top:0">六步工作流（AI 做什么 / 人做什么 / 关键要求）</h3>
+        <div class="md" id="bi-flow"></div></div>
+      <div class="card"><h3 style="margin-top:0">前置门槛（实测当前项目）</h3>
+        <div class="md" id="bi-ready"></div></div>
+      <div class="card"><h3 style="margin-top:0">AI 边界与硬红线（限制）</h3>
+        <div class="md" id="bi-bounds"></div></div>
+      <div class="card"><h3 style="margin-top:0">外部 Skill 清单（视频提炼 · 供参考安装）</h3>
+        <div class="md" id="bi-catalog"></div></div>
       <div class="card"><h3 style="margin-top:0">元原则</h3><div class="md" id="bi-meta"></div></div>
       <div id="bi-list"></div>
     </section>

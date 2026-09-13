@@ -57,7 +57,7 @@ ADMIN_ONLY_APIS = ("model_set", "model_profiles")
 
 STATIC_DIR = HERE
 INDEX_FILE = os.path.join(STATIC_DIR, "index.html")
-APP_VERSION = "1.9.0"  # 版本号唯一来源：改这里，页面（标题/登录页/侧栏）自动同步
+APP_VERSION = "1.10.0"  # 版本号唯一来源：改这里，页面（标题/登录页/侧栏）自动同步
 APPJS_FILE = os.path.join(STATIC_DIR, "app.js")
 
 
@@ -1609,7 +1609,9 @@ def api_builtin(params):
     by = _who(params)
     if action == "state":
         st = builtin.state()
-        st["gates"] = ["artifact-hygiene", "evidence-first", "no-placeholder-plan"]
+        st["gates"] = ["artifact-hygiene", "evidence-first", "no-placeholder-plan",
+                       "refs-traceable", "figure-integrity"]
+        st["readiness"] = _builtin_readiness(by)
         return st
     if action == "gate":
         # 对当前终稿/初稿做一次门禁体检（不依赖 AI）
@@ -1623,11 +1625,42 @@ def api_builtin(params):
                 with open(p, encoding="utf-8") as f:
                     md = f.read()
                 break
-        res = (paperflow._u(by).get("cache") or {}).get("results") or {}
+        cache = paperflow._u(by).get("cache") or {}
+        res = cache.get("results") or {}
         if not md:
             return {"ok": False, "error": "还没有可体检的论文正文（先跑全流程生成初稿或终稿）"}
-        return {"ok": True, "gate": builtin.gate_report(md, res)}
+        return {"ok": True,
+                "gate": builtin.gate_report(md, res, refs=cache.get("refs") or [],
+                                            figures=cache.get("figures") or []),
+                "readiness": _builtin_readiness(by)}
     return {"ok": False, "error": "未知操作 %s" % action}
+
+
+def _builtin_readiness(by):
+    """六步工作流的前置门槛实测：文献池有多少篇、问询有多少轮（不看模型脸色）。"""
+    n_refs, rounds = 0, 0
+    try:
+        names = set()
+        for f in wb.rf_list(by):
+            for p in f.get("papers") or []:
+                t = (p.get("title") or "").strip().lower()
+                if t:
+                    names.add(t)
+        for r in ((pipeline._u(by).get("cache") or {}).get("records") or []):
+            t = (r.get("title") or "").strip().lower()
+            if t:
+                names.add(t)
+        n_refs = len(names)
+    except Exception:
+        pass
+    try:
+        pc = pipeline._u(by).get("cache") or {}
+        rounds = len(((pc.get("topic") or {}).get("qa")) or [])
+        if not rounds:
+            rounds = len((paperflow._u(by).get("cache") or {}).get("socratic_qa") or [])
+    except Exception:
+        pass
+    return builtin.check_preread(n_refs, rounds)
 
 
 def api_guide(params):
