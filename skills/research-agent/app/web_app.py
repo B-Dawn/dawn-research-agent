@@ -57,7 +57,7 @@ ADMIN_ONLY_APIS = ("model_set", "model_profiles")
 
 STATIC_DIR = HERE
 INDEX_FILE = os.path.join(STATIC_DIR, "index.html")
-APP_VERSION = "1.11.0"  # 版本号唯一来源：改这里，页面（标题/登录页/侧栏）自动同步
+APP_VERSION = "1.12.0"  # 版本号唯一来源：改这里，页面（标题/登录页/侧栏）自动同步
 APPJS_FILE = os.path.join(STATIC_DIR, "app.js")
 
 
@@ -1234,6 +1234,8 @@ def api_pipeline(params):
     by = _who(params)
     if action == "state":
         return {"ok": True, "state": pipeline.state(by), "report_md": pipeline.report_md(pipeline.state(by))}
+    if action == "records":
+        return {"ok": True, "records_md": pipeline.records_md(by)}
     if action == "reset":
         return pipeline.reset(by)
     if action == "run":
@@ -1249,6 +1251,7 @@ def api_pipeline(params):
             "digest_n": params.get("digest_n") or 3,
             "folder_name": params.get("folder_name") or "",
             "auto_review": bool(params.get("auto_review")),   # 审批改为主动选择：默认不送审
+            "no_exp": bool(params.get("no_exp")),             # 本文不涉及实验（纯理论/综述等）
             "only": params.get("only") or [],
             "force": bool(params.get("force")),
         }
@@ -1316,7 +1319,8 @@ def api_paperflow(params):
         if not topic and not (paperflow._u(by).get("cache") or {}).get("topic"):
             return {"ok": False, "error": "请提供论文题目"}
         opts = {"topic": topic, "force": bool(params.get("force")),
-                "max_rounds": int(params.get("max_rounds") or 3)}
+                "max_rounds": int(params.get("max_rounds") or 3),
+                "no_exp": bool(params.get("no_exp"))}
         if params.get("only"):
             opts["only"] = [x.strip() for x in str(params["only"]).split(",") if x.strip()]
         import threading
@@ -2366,6 +2370,52 @@ class Handler(BaseHTTPRequestHandler):
                              "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
             self.send_header("Content-Disposition",
                              "attachment; filename=\"paper_%s.docx\"" % mid)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif path.startswith("/download/exp_script/"):
+            # 下载实验训练脚本（供本地复现/训练，token 鉴权）
+            q = self.path.split("?", 1)[1] if "?" in self.path else ""
+            token = ""
+            for kv in q.split("&"):
+                if kv.startswith("token="):
+                    token = kv[6:]
+            user = auth.user_by_token(token) or {}
+            if not user.get("name"):
+                self.send_error(401, "未授权")
+                return
+            sp = os.path.join(paperflow._OUT_DIR, "exp_uav_ids.py")
+            if not os.path.isfile(sp):
+                self.send_error(404, "实验脚本尚未生成")
+                return
+            with open(sp, "rb") as f:
+                body = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/x-python; charset=utf-8")
+            self.send_header("Content-Disposition", "attachment; filename=\"exp_uav_ids.py\"")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif path.startswith("/download/exp_results/"):
+            # 下载实验真实结果 results.json（token 鉴权）
+            q = self.path.split("?", 1)[1] if "?" in self.path else ""
+            token = ""
+            for kv in q.split("&"):
+                if kv.startswith("token="):
+                    token = kv[6:]
+            user = auth.user_by_token(token) or {}
+            if not user.get("name"):
+                self.send_error(401, "未授权")
+                return
+            rp = os.path.join(paperflow._OUT_DIR, "results.json")
+            if not os.path.isfile(rp):
+                self.send_error(404, "实验结果尚未生成")
+                return
+            with open(rp, "rb") as f:
+                body = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Disposition", "attachment; filename=\"results.json\"")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)

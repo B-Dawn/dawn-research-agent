@@ -44,9 +44,10 @@
   .nav{padding:10px 0;flex:1;overflow:auto}
   .nav button{
     display:block;width:100%;text-align:left;background:none;border:0;color:var(--muted);
-    padding:10px 18px;cursor:pointer;font-size:13.5px;border-left:3px solid transparent;border-radius:0;
+    padding:9px 18px;cursor:pointer;font-size:13.5px;letter-spacing:.01em;border-left:3px solid transparent;border-radius:0;
+    transition:color .15s,background .15s,padding-left .15s;
   }
-  .nav button:hover{background:var(--panel2);color:var(--text)}
+  .nav button:hover{background:var(--panel2);color:var(--text);padding-left:20px}
   .nav button.active{color:var(--accent);background:var(--accent-soft);border-left-color:var(--accent);font-weight:600}
   .main{width:100%;max-width:1120px;margin:0 auto;padding:22px 32px;overflow:visible}
   .mainwrap{flex:1;display:flex;flex-direction:column;min-width:0}
@@ -282,8 +283,8 @@
   /* 侧栏折叠分组 */
   .nav-head{
     display:flex;align-items:center;justify-content:space-between;width:100%;text-align:left;
-    background:none;border:0;color:var(--muted);padding:10px 18px 4px;
-    font-size:11.5px;font-weight:700;letter-spacing:.04em;cursor:pointer;border-radius:0;
+    background:none;border:0;color:var(--muted);padding:12px 18px 5px;
+    font-size:11px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;cursor:pointer;border-radius:0;
   }
   .nav-head:hover{color:var(--text)}
   .nav-head .caret{transition:transform .15s;font-size:10px;margin-left:6px}
@@ -352,9 +353,8 @@
     <nav class="nav" id="nav">
       <button data-tab="workbench" class="active">工作台</button>
       <button data-tab="thesis">论文创作</button>
-      <button data-tab="chat">智能对话</button>
       <div class="nav-group">
-        <button class="nav-head">📚 文献与精读<span class="caret">▾</span></button>
+        <button class="nav-head">文献与精读<span class="caret">▾</span></button>
         <div class="nav-sub">
           <button data-tab="search">文献检索</button>
           <button data-tab="reflib">文献库</button>
@@ -363,7 +363,7 @@
         </div>
       </div>
       <div class="nav-group">
-        <button class="nav-head">✍️ 写作与投稿<span class="caret">▾</span></button>
+        <button class="nav-head">写作与投稿<span class="caret">▾</span></button>
         <div class="nav-sub">
           <button data-tab="write">写作综述</button>
           <button data-tab="mypaper">我的论文</button>
@@ -372,7 +372,7 @@
         </div>
       </div>
       <div class="nav-group">
-        <button class="nav-head">🧪 实验与数据<span class="caret">▾</span></button>
+        <button class="nav-head">实验与数据<span class="caret">▾</span></button>
         <div class="nav-sub">
           <button data-tab="lab">实验台账</button>
           <button data-tab="stat">统计分析</button>
@@ -381,32 +381,27 @@
         </div>
       </div>
       <div class="nav-group">
-        <button class="nav-head">🤝 团队协作<span class="caret">▾</span></button>
+        <button class="nav-head">团队协作<span class="caret">▾</span></button>
         <div class="nav-sub">
           <button data-tab="collab">合作对接</button>
           <button data-tab="team">协作中心</button>
           <button data-tab="reviewhub">评审工作台</button>
-        </div>
-      </div>
-      <div class="nav-group">
-        <button class="nav-head">🔀 流程与审批<span class="caret">▾</span></button>
-        <div class="nav-sub">
           <button data-tab="bpm">流程中心</button>
         </div>
       </div>
       <div class="nav-group">
-        <button class="nav-head">👤 个人中心<span class="caret">▾</span></button>
+        <button class="nav-head">个人中心<span class="caret">▾</span></button>
         <div class="nav-sub">
+          <button data-tab="chat">智能对话</button>
           <button data-tab="profile">科研画像</button>
           <button data-tab="recommend">方向推荐</button>
           <button data-tab="memory">长期记忆</button>
-          <button data-tab="builtin">内置技能</button>
           <button data-tab="modelapi">模型与API</button>
           <button data-tab="settings">设置</button>
         </div>
       </div>
       <div class="nav-group" id="nav-admin" style="display:none">
-        <button class="nav-head">🛡️ 管理员<span class="caret">▾</span></button>
+        <button class="nav-head">管理员<span class="caret">▾</span></button>
         <div class="nav-sub">
           <button data-tab="accounts">账户管理</button>
         </div>
@@ -446,7 +441,7 @@
         <div class="row">
           <div style="flex:3">
             <label>检索式（建议英文）</label>
-            <input id="s-query" value="UAV ad hoc network intrusion detection" placeholder="如：machine learning / intrusion detection" maxlength="300">
+            <input id="s-query" placeholder="如：machine learning / intrusion detection" maxlength="300">
           </div>
           <div>
             <label>数据源</label>
@@ -489,6 +484,13 @@
         <span class="status" id="rf-collect-status"></span>
       </div>
       <div class="card out hidden" id="s-out"><div class="md" id="s-md"></div></div>
+      <div class="card">
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+          <button class="run ghost" id="s-record" style="margin-top:0">查看全流程调研记录（方向 → 检索 → 精读 → 问询）</button>
+          <span class="status" id="s-record-status"></span>
+        </div>
+        <div class="out hidden" id="s-record-out" style="margin-top:10px"><div class="md" id="s-record-md"></div></div>
+      </div>
     </section>
 
     <!-- 对比矩阵 -->
@@ -550,7 +552,7 @@
     <section data-pane="journal" class="hidden">
       <div class="card">
         <label>摘要 / 关键词（≥40 字，英文为佳）</label>
-        <textarea id="j-text">Intrusion detection systems in UAV ad hoc networks lack decision trust. We propose a graph-augmented dual-layer AI trust framework with spatio-temporal GNN and explainable credibility monitoring, achieving +6.4 F1 over graph baselines and 41% fewer false alarms under topology churn.</textarea>
+        <textarea id="j-text" placeholder="粘贴你的论文摘要或关键词，用于选刊匹配"></textarea>
         <div class="row">
           <div><label>期刊范围</label>
             <select id="j-scope"><option value="all">全部期刊</option><option value="intl">国际期刊</option><option value="cn">国内期刊</option></select></div>
@@ -1362,7 +1364,7 @@
 
             <div class="form-grid">
               <div class="fld wide"><label>论文题目（留空则由 AI 定方向并生成合格题目）</label>
-                <input id="pf-topic" placeholder="如：UAVIDS-2025基准修正：数据泄漏识别与检测方法再评估"></div>
+                <input id="pf-topic" placeholder="请输入你想研究的论文题目"></div>
               <div class="fld"><label>检索式（可选）</label>
                 <input id="pl-query" placeholder="留空则用题目或方向检索"></div>
             </div>
@@ -1381,6 +1383,7 @@
                   <div><label>精读篇数</label><input id="pl-digest" type="number" value="3"></div>
                 </div>
                 <label class="check-line"><input type="checkbox" id="pl-need-review"> 题目合格后提交人工审批（默认不送审，自动继续）</label>
+                <label class="check-line"><input type="checkbox" id="pl-no-exp"> 本文不涉及实验（纯理论/综述/政策/法律类；勾选后跳过实验环节，由题目判定辅助）</label>
               </div>
             </details>
 
@@ -1476,31 +1479,15 @@
           </div>
           <div class="md" id="dg-md"></div>
         </div>
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px;padding-top:12px;border-top:1px dashed var(--border)">
+          <button class="run ghost" id="dg-record" style="margin-top:0">查看全流程精读记录</button>
+          <span class="status" id="dg-record-status"></span>
+        </div>
+        <div class="out hidden" id="dg-record-out" style="margin-top:10px"><div class="md" id="dg-record-md"></div></div>
       </div>
     </section>
 
-    <!-- 内置技能（内置思考方向） -->
-    <section data-pane="builtin" class="hidden">
-      <div class="card">
-        <h3 style="margin-top:0">内置思考方向 <span style="font-weight:400;color:var(--muted);font-size:12px">（内置技能 · 不可关闭：每个 AI 环节自动前置对应技能；产物另由确定性门禁校验，不看模型脸色）</span></h3>
-        <p class="chat-hint">方法论来源：<b>superpowers</b> 智能体技能框架（obra/superpowers）+ <b>同济博一《我的 Codex 论文辅助全流程》</b>（六步工作流 / 外部 Skill 清单 / AI 边界与硬红线），按研究/论文场景改写并内置。五条落地机制：<b>注入</b>（各环节 system prompt 强制前置）→ <b>校验</b>（占位符 / 数字溯源 / 正文污染 / 引用可溯源 / 图表可溯源，确定性扫描）→ <b>前置</b>（六步工作流显式登记进入条件）→ <b>展示</b>（本页只读可见）→ <b>留痕</b>（结果落盘可回查）。</p>
-        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
-          <button class="run" id="bi-gate">对当前论文跑一次门禁体检</button>
-          <span class="status" id="bi-status"></span>
-        </div>
-        <div id="bi-gate-out" class="md" style="margin-top:10px"></div>
-      </div>
-      <div class="card"><h3 style="margin-top:0">六步工作流（AI 做什么 / 人做什么 / 关键要求）</h3>
-        <div class="md" id="bi-flow"></div></div>
-      <div class="card"><h3 style="margin-top:0">前置门槛（实测当前项目）</h3>
-        <div class="md" id="bi-ready"></div></div>
-      <div class="card"><h3 style="margin-top:0">AI 边界与硬红线（限制）</h3>
-        <div class="md" id="bi-bounds"></div></div>
-      <div class="card"><h3 style="margin-top:0">外部 Skill 清单（视频提炼 · 供参考安装）</h3>
-        <div class="md" id="bi-catalog"></div></div>
-      <div class="card"><h3 style="margin-top:0">元原则</h3><div class="md" id="bi-meta"></div></div>
-      <div id="bi-list"></div>
-    </section>
+    <!-- 内置思考方向已内嵌到论文全流程各 AI 环节（内置技能前置注入 + 确定性门禁），不再单独成页 -->
 
     <!-- 长期记忆 -->
     <section data-pane="memory" class="hidden">      <div class="card">

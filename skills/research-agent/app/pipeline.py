@@ -656,6 +656,9 @@ def run(by, opts=None):
                 # 把方向描述传给论文侧，供苏格拉底问询补足上下文（直定题目时尤其关键）
                 if opts.get("resume_text"):
                     pf_opts["direction"] = str(opts["resume_text"]).strip()[:1500]
+                # 本文不涉及实验（纯理论/综述等）：用户勾选或题目判定后跳过实验环节
+                if opts.get("no_exp"):
+                    pf_opts["no_exp"] = True
                 if not given_topic and isinstance(t, dict) and (t.get("qa") or []):
                     # 沿用选题阶段的逐条问询，避免对同一题目重复问询
                     pf_opts["inherit_qa"] = t.get("qa") or []
@@ -730,4 +733,51 @@ def report_md(st):
                   "以下环节需要 AI，配置模型后点「⚡ 一键全流程 / 继续全流程」即可**从断点续跑**"
                   "（前面已完成的环节不会重跑）：", ""] + ["- %s" % s["name"] for s in blocked]
         lines += ["", "> 不需要 AI 的环节（文献检索 / 收录文献库 / 对比矩阵 / 提交审核）已照常完成，无需重跑。"]
+    return "\n".join(lines)
+
+
+def records_md(by):
+    """把选题链路的**运行记录**（方向 / 调研 / 精读 / 问询定题）渲染成 Markdown，
+    供「文献检索 / 论文精读」页的「查看运行记录」按钮展示，让成果在对应模块可见。"""
+    st = state(by)
+    u = _u(by)
+    cache = u.get("cache") or {}
+    stages = {s.get("id"): s for s in (st.get("stages") or [])}
+    lines = ["# 选题链路运行记录", ""]
+
+    def sec(title):
+        lines.extend(["", "## %s" % title, ""])
+
+    # ① 方向
+    d = st.get("direction") or ""
+    if d:
+        sec("① 研究方向")
+        lines.append(d)
+        dd = (stages.get("direction") or {}).get("detail") or ""
+        if dd:
+            lines.append(dd)
+    # ② 文献调研
+    q = st.get("query") or ""
+    if q or (stages.get("search") or {}).get("note"):
+        sec("② 文献调研")
+        if q:
+            lines.append("**检索式**：%s" % q)
+        lines.append((stages.get("search") or {}).get("note") or "")
+        lines.append("**收录**：" + ((stages.get("collect") or {}).get("note") or "（未收录）"))
+    # ③ 精读
+    dm = cache.get("digest_md") or (stages.get("digest") or {}).get("detail") or ""
+    if dm:
+        sec("③ 创新点与可行性（精读分析）")
+        lines.append(dm[:6000])
+    # ④ 问询定题
+    sm = cache.get("socratic_md") or (stages.get("socratic") or {}).get("detail") or ""
+    if sm:
+        sec("④ 苏格拉底问询")
+        lines.append(sm[:6000])
+    t = st.get("topic")
+    if t:
+        sec("⑤ 定稿题目")
+        lines.append(_topic_md(t))
+    if len(lines) <= 2:
+        lines.append("> 还没有选题链路运行记录。到「论文创作」页填题目或方向，点「开始全流程」即可生成。")
     return "\n".join(lines)

@@ -275,6 +275,31 @@ def _ai(question, system=None, max_tokens=3000, temperature=0.3, skill=None):
                            temperature=temperature, timeout=120)
 
 
+# 实验是否需要：题目/主张若为纯理论、综述、政策、法律、标准、哲学分析等，通常无需实验。
+_NO_EXP_KEYWORDS = [
+    "综述", "survey", "review", "回顾", "现状", "展望", "挑战与", "研究进展",
+    "理论", "theorem", "证明", "formal", "形式化",
+    "法律", "法规", "政策", "标准", "规范", "合规", "治理", "伦理", "道德",
+    "建议", "对策", "对策建议", "策略研究",
+]
+_EXP_KEYWORDS = [
+    "检测", "识别", "分类", "预测", "评估", "协议", "攻击", "防御", "入侵",
+    "检测模型", "算法", "模型", "实验", "基准", "benchmark", "数据集", "性能",
+    "提升", "优化", "框架", "方法", "协议审计", "泄漏", "溯源", "图神经", "GNN",
+]
+
+
+def _needs_experiment(topic, key_claims):
+    """判断该论文是否需要实验环节。
+    规则：默认需要实验；只有明确命中「纯理论/综述/政策/法律」且不含任何「方法/模型/检测」类词时才判为不需要。
+    用户可通过 UI「本文不涉及实验」勾选强制跳过。"""
+    text = ((topic or "") + " " + " ".join(str(c) for c in (key_claims or []))).lower()
+    has_no_exp = any(k.lower() in text for k in _NO_EXP_KEYWORDS)
+    has_exp = any(k.lower() in text for k in _EXP_KEYWORDS)
+    # 纯理论/综述/政策且没有任何方法/模型/检测词 → 不需要实验
+    return not (has_no_exp and not has_exp)
+
+
 def _write_out(name, text):
     os.makedirs(_OUT_DIR, exist_ok=True)
     p = os.path.join(_OUT_DIR, name)
@@ -913,13 +938,14 @@ def _run_exp_analyze(by, opts, cache):
 def _run_assets(by, opts, cache):
     """从真实结果出图（matplotlib/300dpi）+ 从文献库取真实参考文献，供论文引用与终稿版式使用。"""
     res = cache.get("results")
-    if not res:
-        return {"status": "fail", "error": "没有实验结果，无法出图"}
+    no_exp = bool(opts.get("no_exp")) or (not _needs_experiment(
+        cache.get("refined_topic") or cache.get("topic") or "", cache.get("key_claims") or []))
     figs = []
-    try:
-        figs = papertpl.figures(res, os.path.join(_OUT_DIR, "figures"))
-    except Exception as e:
-        cache["fig_error"] = str(e)[:200]
+    if res:
+        try:
+            figs = papertpl.figures(res, os.path.join(_OUT_DIR, "figures"))
+        except Exception as e:
+            cache["fig_error"] = str(e)[:200]
     rl = []
     try:
         rl = papertpl.refs(by, limit=20)
@@ -932,7 +958,8 @@ def _run_assets(by, opts, cache):
                 "note": "未能生成图或参考文献（出图依赖 matplotlib；参考文献依赖文献库/调研记录）"}
     note = "已生成 %d 张结果图（300dpi，由 results.json 驱动脚本渲染）与 %d 条可引用文献（来自文献库/调研记录）" % (len(figs), len(rl))
     if not figs:
-        note += "；出图失败：" + str(cache.get("fig_error") or "")[:80]
+        note = ("本文无需实验，跳过出图；已取 %d 条可引用文献" % len(rl)) if no_exp else \
+               ("出图失败：" + str(cache.get("fig_error") or "")[:80])
     if not rl:
         note += "；文献库与调研记录为空，参考文献将只保留文中已列条目"
     return {"status": "ok", "note": note,
@@ -1496,6 +1523,11 @@ def run(by, opts=None):
         cache["topic"] = new_topic
     if opts.get("direction"):
         cache["direction"] = str(opts["direction"]).strip()[:1500]
+    # 是否需要实验：用户勾选「本文不涉及实验」→ 强制跳过；否则按题目/主张判定
+    need_exp = not bool(opts.get("no_exp")) and _needs_experiment(
+        cache.get("refined_topic") or cache.get("topic") or new_topic or "",
+        cache.get("key_claims") or [])
+    cache["need_exp"] = need_exp
     results = {}
     try:
         _planned = only or [x for x in _STAGE_ORDER
@@ -1535,6 +1567,11 @@ def run(by, opts=None):
                 and (stages.get("socratic") or {}).get("status") not in ("ok", "warn"):
             results[sid] = stages[sid] = {"status": "blocked", "ts": _now(),
                                           "error": "苏格拉底问询未完成，后续环节不启动"}
+            continue
+        # 无需实验：题目判定（纯理论/综述/政策/法律）或用户勾选「本文不涉及实验」→ 跳过实验环节
+        if sid in ("exp_plan", "exp_script", "exp_run", "exp_analyze") and not need_exp:
+            results[sid] = stages[sid] = {"status": "skip", "ts": _now(),
+                                          "note": "本文无需实验（题目判定/用户勾选），跳过本环节"}
             continue
         r = _stage(sid)
         # 盲审循环 → 查重 → 终稿 → 入库

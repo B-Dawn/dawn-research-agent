@@ -217,7 +217,6 @@ const TITLES = {
   write: ["写作综述", "AI 写作助手（大纲/初稿/润色/投稿信/审稿回复）+ 文献综述工作台 + 草稿库；不编造文献与数据。"],
   mypaper: ["我的论文", "个人论文台账（仅本人可见）+ 合作对接：向其他注册用户发起合作邀请，接受后互为合作者。"],
   memory: ["长期记忆", "记下你的知识/经验/约定，只属于当前账户；智能对话的 AI 问答会自动带上这些记忆。"],
-  builtin: ["内置技能", "内置思考方向（不可关闭）：每个环节的铁律、必做清单、红线与常见借口反驳；并可对当前论文跑确定性门禁体检。"],
   modelapi: ["模型与API", "配置 AI 模型（默认腾讯混元，免费额度）与 API 信息识别；AI 问答 / AI 诊断 / 方向推荐 均依赖此配置。"],
   settings: ["设置", "个人信息、技能中心与账户管理；登录/注册入口在左侧栏底部。"],
 };
@@ -239,7 +238,6 @@ function switchTab(tab) {
   if (tab === "memory") { loadMems(); }
   if (tab === "mypaper") { loadMyPapers(); loadDpPapers(); }
   if (tab === "thesis") { bootGuide(); plLoadState(); pfBoot(); }
-  if (tab === "builtin") { bootBuiltin(); }
   if (tab === "workbench") { bootWorkbench(); }
   if (tab === "bpm") { bpmBoot(); }
   if (tab === "chat") { refreshChatSelectors(); refreshChatModelBadge(); }
@@ -982,6 +980,7 @@ $("pl-run").addEventListener("click", () => plRun({
   sources: $("pl-sources").value.trim(), limit: +$("pl-limit").value || 20,
   collect_n: +$("pl-collect").value || 30, digest_n: +$("pl-digest").value || 3,
   auto_review: !!($("pl-need-review") || {}).checked,
+  no_exp: !!($("pl-no-exp") || {}).checked,
   force: true }, "一键全流程（贯通终稿入库）"));
 $("pl-resume-btn").addEventListener("click", () => plRun({ full: true }, "继续全流程"));
 $("pl-reset").addEventListener("click", async () => {
@@ -1011,6 +1010,19 @@ $("dg-copy").addEventListener("click", async () => {
   try { await navigator.clipboard.writeText($("dg-md").innerText); flash("已复制到剪贴板"); }
   catch (e) { flash("复制失败，请手动选择文本复制"); }
 });
+
+// 查看全流程运行记录（方向 → 调研 → 精读 → 问询定题），在文献检索/论文精读页展示
+async function showPipelineRecords(statusEl, outEl, mdEl) {
+  setStatus(statusEl, "加载运行记录…");
+  const r = await post("pipeline", { action: "records" });
+  if (!r || !r.ok) { setStatus(statusEl, (r && r.error) || "加载失败", "err"); return; }
+  const box = $(outEl), md = $(mdEl);
+  if (box) box.classList.remove("hidden");
+  if (md) md.innerHTML = renderMarkdown(r.records_md || "");
+  setStatus(statusEl, r.records_md && r.records_md.indexOf("还没有选题链路") < 0 ? "已显示运行记录" : "暂无记录（可到论文创作页开始全流程）", "ok");
+}
+$("dg-record").addEventListener("click", () => showPipelineRecords("dg-record-status", "dg-record-out", "dg-record-md"));
+$("s-record").addEventListener("click", () => showPipelineRecords("s-record-status", "s-record-out", "s-record-md"));
 
 // ---------------- 算法生成 / 校验 / 自动训练设计（实验页） ----------------
 let _agLast = "", _tpLast = "";
@@ -1108,10 +1120,12 @@ async function refreshChatSelectors() {
     const m = await post("model_list", {});
     if (m.ok) {
       const sel = $("chat-model"), cur = sel.value;
-      const saved = (m.models || []).filter(x => x.saved);
-      const preset = (m.models || []).filter(x => !x.saved);
+      // 已保存配置：无 Key 的（openai 类）也隐藏，避免误选未配置项
+      const saved = (m.models || []).filter(x => x.saved && !(x.need_key && !x.has_key));
+      // 内置预设：未配 Key 的直接不显示（需求：未配 API 的预设不展示，避免误选）
+      const preset = (m.models || []).filter(x => !x.saved && !(x.need_key && !x.has_key));
       const opt = x => '<option value="' + esc(x.id) + '">' + esc(x.label) +
-        (x.need_key && !x.has_key ? "（未配 Key）" : "") + (x.is_current ? "　✓ 当前" : "") + '</option>';
+        (x.is_current ? "　✓ 当前" : "") + '</option>';
       sel.innerHTML = '<option value="">当前配置（默认）</option>' +
         (saved.length ? '<optgroup label="已保存的配置">' + saved.map(opt).join("") + '</optgroup>' : "") +
         '<optgroup label="内置预设">' + preset.map(opt).join("") + '</optgroup>';
@@ -3193,13 +3207,19 @@ function renderPfExperiment(exp) {
   }
   // 3) 分析
   const analysis = exp.analysis ? renderMarkdown(exp.analysis) : '<p class="chat-hint">（结果分析尚未生成）</p>';
-  // 4) 脚本折叠
+  // 4) 脚本折叠 + 下载（训练代码可下载到本地复现/训练）
+  const token = getToken();
   const script = exp.script_text
     ? '<details style="margin-top:10px"><summary>查看实验脚本（' + esc(exp.script_path || "exp_uav_ids.py") +
       '，来源：' + (exp.script_source === "ai" ? "AI 生成" : "内置兜底") + '）</summary>' +
       '<pre style="max-height:360px;overflow:auto;background:var(--code-bg);color:var(--code-fg);padding:10px;border-radius:8px;font-size:11.5px;line-height:1.5">' +
       esc(exp.script_text) + '</pre></details>'
     : "";
+  // 下载按钮（脚本 + 结果 JSON），供本地复现
+  const dl = '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">' +
+    '<a class="run ghost" style="margin-top:0;text-decoration:none;padding:7px 14px;display:inline-block" href="/download/exp_script/?token=' + encodeURIComponent(token) + '" download="exp_uav_ids.py">下载训练脚本</a>' +
+    '<a class="run ghost" style="margin-top:0;text-decoration:none;padding:7px 14px;display:inline-block" href="/download/exp_results/?token=' + encodeURIComponent(token) + '" download="results.json">下载实验结果 JSON</a>' +
+    '<span style="font-size:11.5px;color:var(--muted);align-self:center">下载后可用本机 Python（numpy/scikit-learn）复现训练</span></div>';
 
   box.innerHTML =
     '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">' +
@@ -3211,7 +3231,8 @@ function renderPfExperiment(exp) {
     (tbl ? '<h5 style="margin:12px 0 4px;color:var(--accent2);font-size:13px">真实结果（results.json）</h5>' + tbl : "") +
     '<h5 style="margin:12px 0 4px;color:var(--accent2);font-size:13px">结果分析</h5>' +
     '<div class="md" style="font-size:13px">' + analysis + '</div>' +
-    script;
+    script +
+    (exp.script_text ? dl : "");
 }
 const pfRun = async () => {
   const topic = ($("pf-topic") || {}).value || "";
@@ -3465,13 +3486,35 @@ async function bootWorkbench(force) {
   }
   if (st) {
     const rows = [];
-    (d.pipeline_stages || []).forEach(x => rows.push([x.name, x.status, (x.note || x.error || "").slice(0, 70)]));
-    (d.pf_stages || []).forEach(x => rows.push([x.name, x.status, (x.note || x.error || "").slice(0, 70)]));
-    const icon = { ok: "完成", warn: "注意", blocked: "受阻", fail: "失败", skip: "跳过", todo: "待开始" };
+    (d.pipeline_stages || []).forEach(x => rows.push({ name: x.name, status: x.status, note: (x.note || x.error || "").slice(0, 90), grp: "选题链路" }));
+    (d.pf_stages || []).forEach(x => rows.push({ name: x.name, status: x.status, note: (x.note || x.error || "").slice(0, 90), grp: "论文链路" }));
+    const meta = { ok: ["完成", "var(--ok)"], warn: ["注意", "var(--warn)"], blocked: ["受阻", "var(--err)"], fail: ["失败", "var(--err)"], skip: ["跳过", "var(--muted)"], todo: ["待开始", "var(--muted)"] };
+    // 按链路分组，渲染成带状态圆点与颜色高亮的阶段卡片（更直观、更"酷炫"）
+    const groups = [["选题链路", "选题 → 调研 → 问询定题"], ["论文链路", "实验 → 论文 → 盲审 → 查重 → 终稿"]];
+    const byGrp = {};
+    groups.forEach(g => byGrp[g[0]] = []);
+    rows.forEach(r => { if (byGrp[r.grp]) byGrp[r.grp].push(r); });
+    let html = "";
+    groups.forEach(([gname, gsub]) => {
+      const items = byGrp[gname] || [];
+      if (!items.length) return;
+      html += '<div style="margin-top:14px"><div style="display:flex;align-items:baseline;gap:8px;margin-bottom:8px">' +
+        '<span style="font-weight:700;font-size:13px;color:var(--text)">' + esc(gname) + '</span>' +
+        '<span style="font-size:11.5px;color:var(--muted)">' + esc(gsub) + '</span></div>';
+      html += '<div style="display:flex;flex-direction:column;gap:6px">';
+      items.forEach(r => {
+        const m = meta[r.status] || ["进行中", "var(--accent)"];
+        const runCls = r.status === "run" ? "live-step run" : "live-step " + (r.status === "ok" ? "ok" : (r.status === "fail" || r.status === "blocked" ? "fail" : ""));
+        html += '<div class="' + runCls + '" style="background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:9px 12px;align-items:center">' +
+          '<span class="st" style="width:auto;min-width:52px;color:' + m[1] + '">' + esc(m[0]) + '</span>' +
+          '<span class="nm">' + esc(r.name) + '</span>' +
+          (r.note ? '<span class="note" style="flex:1;text-align:right;min-width:120px">' + esc(r.note) + '</span>' : "") +
+          '</div>';
+      });
+      html += '</div></div>';
+    });
     st.innerHTML = rows.length
-      ? '<table class="tbl"><tr><th>环节</th><th>状态</th><th>说明</th></tr>' +
-        rows.map(x => "<tr><td>" + esc(x[0]) + "</td><td>" + esc(icon[x[1]] || x[1]) +
-          "</td><td>" + esc(x[2]) + "</td></tr>").join("") + "</table>"
+      ? html
       : '<p class="chat-hint">暂无进行中的流程。从「论文」页一键贯通全流程（选题 → 实验 → 论文 → 查重 → Word 入库）。</p>';
   }
 }
