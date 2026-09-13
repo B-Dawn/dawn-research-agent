@@ -110,7 +110,7 @@
   .tbl{width:100%;border-collapse:collapse;font-size:12.5px;margin-top:8px}
   .tbl th,.tbl td{border:1px solid var(--border);padding:7px 9px;text-align:left;overflow-wrap:anywhere;word-break:break-word}
   .md td,.md th,.bubble{overflow-wrap:anywhere;word-break:break-word}
-  .tbl th{background:var(--panel2);color:var(--text)}
+  .tbl th{background:var(--panel2);color:var(--text);white-space:nowrap}
   /* 对话 */
   .chat-card{display:flex;flex-direction:column;height:calc(100vh - 150px)}
   .chat-log{flex:1;overflow:auto;padding:6px 2px}
@@ -167,14 +167,55 @@
   .g-node.done{border-color:var(--ok);background:rgba(22,163,74,.10)}
   .g-node.done .tick{color:var(--ok);font-weight:700}
   .g-arrow{color:var(--muted);font-size:13px}
-  /* 论文合并页：左侧引导侧边栏 + 右侧双引擎 */
-  .thesis-layout{display:flex;gap:18px;align-items:flex-start}
-  .guide-rail{width:330px;flex-shrink:0;position:sticky;top:88px;max-height:calc(100vh - 108px);overflow:auto;padding-right:2px}
+  /* ---------- 论文创作页 ---------- */
+  .thesis-layout{display:flex;gap:20px;align-items:flex-start}
+  .guide-rail{width:304px;flex-shrink:0;position:sticky;top:88px;max-height:calc(100vh - 108px);overflow:auto;padding-right:2px}
   .thesis-main{flex:1;min-width:0}
   .guide-card{margin-bottom:0}
-  .gd-progress{font-size:12px;color:var(--muted);margin-top:10px}
+  .page-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap}
+  .kicker{display:inline-block;font-size:10.5px;letter-spacing:.14em;color:var(--accent);font-weight:700;margin-bottom:6px}
+  .page-head h3{margin:0 0 6px;font-size:17px;color:var(--text);font-weight:700;line-height:1.4}
+  .page-head .lead{margin:0;color:var(--muted);font-size:12.5px;line-height:1.75;max-width:760px}
+  .strip{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:16px 0 4px;padding:11px 13px;background:var(--panel2);border:1px solid var(--border);border-radius:10px}
+  .strip-item{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);padding:4px 10px;border-radius:16px;border:1px solid transparent;white-space:nowrap}
+  .strip-item .dot{width:7px;height:7px;border-radius:50%;background:var(--border);flex-shrink:0}
+  .strip-item.done{color:var(--ok);border-color:rgba(22,163,74,.35);background:rgba(22,163,74,.08)}
+  .strip-item.done .dot{background:var(--ok)}
+  .strip-item.run{color:var(--accent);border-color:var(--accent);background:var(--accent-soft);font-weight:600}
+  .strip-item.run .dot{background:var(--accent);animation:bi-pulse 1.4s ease-in-out infinite}
+  .strip-item.bad{color:var(--err);border-color:rgba(220,38,38,.35);background:rgba(220,38,38,.07)}
+  .strip-item.bad .dot{background:var(--err)}
+  .strip-sep{color:var(--border);font-size:12px}
+  @keyframes bi-pulse{0%,100%{opacity:1}50%{opacity:.3}}
+  .form-grid{display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;margin-top:14px}
+  .form-grid>.fld{flex:1;min-width:220px}
+  .form-grid>.fld.wide{flex:2.2;min-width:320px}
+  .adv{margin-top:14px;border:1px solid var(--border);border-radius:10px;background:var(--panel2);padding:0 14px}
+  .adv>summary{cursor:pointer;font-size:12.5px;color:var(--accent);padding:11px 0;font-weight:600;list-style:none;user-select:none}
+  .adv>summary::-webkit-details-marker{display:none}
+  .adv>summary::before{content:"＋ ";font-size:11px}
+  .adv[open]>summary::before{content:"－ "}
+  .adv .adv-body{padding:4px 0 14px;border-top:1px solid var(--border)}
+  .check-line{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--text);margin-top:12px}
+  .check-line input[type=checkbox]{width:auto;margin:0}
+  .act-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:16px;padding-top:14px;border-top:1px solid var(--border)}
+  .act-row .run{margin-top:0}
+  .act-note{color:var(--muted);font-size:11.5px;line-height:1.7;margin:12px 0 0}
+  .rail-head{padding-bottom:10px;border-bottom:1px solid var(--border);margin-bottom:12px}
+  .rail-head h3{margin:2px 0 0;font-size:14px;color:var(--text)}
+  .bar{height:6px;background:var(--bg);border:1px solid var(--border);border-radius:6px;overflow:hidden;margin:14px 0 6px}
+  .bar>i{display:block;height:100%;background:var(--accent);width:0;transition:width .3s}
+  .gd-progress{font-size:12px;color:var(--muted)}
   .gd-detail-card{border-top:1px solid var(--border);margin-top:14px;padding-top:14px}
   .gd-detail-card .md{font-size:12.5px}
+  .sec-title{margin:0 0 4px;font-size:14.5px;color:var(--accent2)}
+  .sec-sub{color:var(--muted);font-size:12px;margin:0 0 10px}
+  /* 侧栏内的流程节点：竖排列表（隐藏箭头，整行可点） */
+  .guide-rail .g-flow{display:block}
+  .guide-rail .g-arrow{display:none}
+  .guide-rail .g-node{display:flex;width:100%;justify-content:flex-start;border-radius:9px;margin-bottom:8px;padding:9px 12px;font-size:12.5px}
+  .page-head>div:first-child{flex:1;min-width:0}
+  .strip-item{padding:5px 12px}
   @media(max-width:920px){.thesis-layout{flex-direction:column}.guide-rail{width:100%;position:static;max-height:none;padding-right:0}}
   /* ---------- 流程中心（BPM） ---------- */
   .bpm-tabs{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0 0}
@@ -212,7 +253,7 @@
     font-size:11.5px;font-weight:700;letter-spacing:.04em;cursor:pointer;border-radius:0;
   }
   .nav-head:hover{color:var(--text)}
-  .nav-head .caret{transition:transform .15s;font-size:10px}
+  .nav-head .caret{transition:transform .15s;font-size:10px;margin-left:6px}
   .nav-sub{max-height:420px;opacity:1;overflow:hidden;transition:max-height .28s ease,opacity .22s ease,transform .28s ease;transform-origin:top}
   .nav-group.collapsed .nav-sub{max-height:0;opacity:0;transform:translateY(-4px)}
   .nav-group.collapsed .caret{transform:rotate(-90deg)}
@@ -277,7 +318,7 @@
     <div class="brand">破晓<small>科研工作台 · v__APP_VERSION__</small></div>
     <nav class="nav" id="nav">
       <button data-tab="workbench" class="active">工作台</button>
-      <button data-tab="thesis">论文</button>
+      <button data-tab="thesis">论文创作</button>
       <button data-tab="chat">智能对话</button>
       <div class="nav-group">
         <button class="nav-head">📚 文献与精读<span class="caret">▾</span></button>
@@ -289,7 +330,7 @@
         </div>
       </div>
       <div class="nav-group">
-        <button class="nav-head">写作与投稿<span class="caret">▾</span></button>
+        <button class="nav-head">✍️ 写作与投稿<span class="caret">▾</span></button>
         <div class="nav-sub">
           <button data-tab="write">写作综述</button>
           <button data-tab="mypaper">我的论文</button>
@@ -321,13 +362,13 @@
         </div>
       </div>
       <div class="nav-group">
-        <button class="nav-head">个人中心<span class="caret">▾</span></button>
+        <button class="nav-head">👤 个人中心<span class="caret">▾</span></button>
         <div class="nav-sub">
           <button data-tab="profile">科研画像</button>
           <button data-tab="recommend">方向推荐</button>
           <button data-tab="memory">长期记忆</button>
           <button data-tab="builtin">内置技能</button>
-          <button data-tab="modelapi">🔧 模型与API</button>
+          <button data-tab="modelapi">模型与API</button>
           <button data-tab="settings">设置</button>
         </div>
       </div>
@@ -948,7 +989,7 @@
         <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:4px">
           <button class="run" id="ms-save">保存到当前配置</button>
           <input id="ms-prof-name" placeholder="新配置名称（如：智谱GLM-4.6）" style="width:200px" maxlength="60">
-          <button class="run ghost" id="ms-prof-save">💾 存为新配置</button>
+          <button class="run ghost" id="ms-prof-save">存为新配置</button>
           <button class="run ghost" id="ms-test">测试连接</button>
         </div>
         <div class="status" id="ms-status" style="margin-top:8px"></div>
@@ -1243,59 +1284,83 @@
     <!-- 论文：十步走 + 全流程 + 论文引导侧边栏（合并页） -->
     <section data-pane="thesis" class="hidden">
       <div class="thesis-layout">
-        <!-- 论文引导 侧边栏（始终可见） -->
+        <!-- 左：写作向导（十步走） -->
         <aside class="guide-rail">
           <div class="card guide-card">
-            <h3 style="margin-top:0">论文引导 · 十步走</h3>
-            <p class="chat-hint">第一次写论文？按流程图一步步来。点任意节点看引导，完成后打勾，进度自动保存。</p>
-            <div class="g-flow" id="gd-flow"></div>
+            <div class="rail-head">
+              <span class="kicker">写作向导</span>
+              <h3>论文引导 · 十步走</h3>
+            </div>
+            <p class="chat-hint">首次写作可按步骤推进：点节点查看该步的目标与交付物，完成后打勾，进度自动保存。</p>
+            <div class="g-flow" id="gd-flow" style="margin-top:12px"></div>
+            <div class="bar"><i id="gd-bar"></i></div>
             <div class="gd-progress" id="gd-progress"></div>
             <div id="gd-detail-card" class="hidden gd-detail-card">
-              <h4 id="gd-detail-title" style="margin:0 0 8px;color:var(--accent2);font-size:14px"></h4>
+              <h4 id="gd-detail-title" style="margin:0 0 8px;color:var(--accent2);font-size:13.5px"></h4>
               <div class="md" id="gd-detail"></div>
-              <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px">
-                <button class="run" id="gd-goto">去完成 →</button>
-                <button class="run ghost" id="gd-done">标记这一步完成</button>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px">
+                <button class="run" id="gd-goto">去完成</button>
+                <button class="run ghost" id="gd-done" style="margin-top:0">标记完成</button>
                 <span class="status" id="gd-status"></span>
               </div>
             </div>
-            <button class="run ghost" id="gd-reset" style="margin-top:12px">重置全部进度</button>
+            <button class="run ghost" id="gd-reset" style="margin-top:12px;width:100%">重置全部进度</button>
           </div>
         </aside>
-        <!-- 主区：统一论文全流程引擎 -->
+
+        <!-- 右：创作流水线 -->
         <div class="thesis-main">
           <div class="card">
-            <h3 style="margin-top:0">⚡ 论文全流程 · 一键贯通 <span style="font-weight:400;color:var(--muted);font-size:12px">（一条流水线跑到底：定方向/定题 → 文献调研·收录·对比矩阵 → 苏格拉底问询定题 →（可选人工审批）→ 实验方案·脚本·本机真实训练 → 论文初稿 → 模拟盲审·修改迭代 → 查重改写 → Word 终稿自动存入「我的论文」）</span></h3>
-            <div class="row">
-              <div style="flex:2"><label>论文题目（可选；填了就以该题目直接跑，留空则自动定方向并生成合格题目）</label>
-                <input id="pf-topic" placeholder="如：UAVIDS-2025基准修正：数据泄漏识别与检测方法再评估"></div>
-              <div><label>检索式（可选）</label><input id="pl-query" placeholder="留空则用题目/方向检索"></div>
-            </div>
-            <div class="row">
-              <div style="flex:2"><label>简历 / 方向描述（可选；仅在留空题目时用于 AI 定方向）</label>
-                <textarea id="pl-resume" style="min-height:56px" placeholder="粘贴个人简历、擅长技术、想做的方向；留空则沿用「科研画像」里已保存的方向"></textarea></div>
-              <div style="display:flex;flex-direction:column;justify-content:flex-end;padding-bottom:6px">
-                <label style="font-size:13px"><input type="checkbox" id="pl-need-review"> 题目合格后提交人工审批</label>
-                <p class="chat-hint" style="margin:4px 0 0">默认不送审、自动继续；需要走审批时再勾选。</p>
+            <div class="page-head">
+              <div>
+                <span class="kicker">论文创作</span>
+                <h3>一条流水线，从选题跑到 Word 终稿</h3>
+                <p class="lead">填写题目即可开始：文献调研 → 苏格拉底问询定题 → 本机真实实验（numpy/scikit-learn，3 个随机种子）→ 论文初稿 → 模拟盲审与修改 → 查重改写 → Word 终稿自动存入「我的论文」。数字只允许来自实跑结果，交付前经确定性门禁校验。</p>
               </div>
-            </div>
-            <div class="row">
-              <div><label>文献源</label><input id="pl-sources" value="arxiv,openalex,crossref,s2"></div>
-              <div><label>每源上限</label><input id="pl-limit" type="number" value="20"></div>
-              <div><label>收录篇数</label><input id="pl-collect" type="number" value="30"></div>
-              <div><label>精读篇数</label><input id="pl-digest" type="number" value="3"></div>
-            </div>
-            <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-              <button class="run" id="pl-run">⚡ 一键全流程（贯通终稿入库）</button>
-              <button class="run ghost" id="pl-resume-btn" style="margin-top:0">继续全流程（断点续跑）</button>
               <button class="run ghost" id="pf-refresh" style="margin-top:0">刷新状态</button>
-              <button class="run ghost" id="pl-reset" style="margin-top:0">重置全流程</button>
+            </div>
+
+            <div class="strip" id="pl-strip"></div>
+
+            <div class="form-grid">
+              <div class="fld wide"><label>论文题目（留空则由 AI 定方向并生成合格题目）</label>
+                <input id="pf-topic" placeholder="如：UAVIDS-2025基准修正：数据泄漏识别与检测方法再评估"></div>
+              <div class="fld"><label>检索式（可选）</label>
+                <input id="pl-query" placeholder="留空则用题目或方向检索"></div>
+            </div>
+
+            <details class="adv">
+              <summary>更多设置（方向描述、文献来源、篇数、人工审批）</summary>
+              <div class="adv-body">
+                <div class="row">
+                  <div style="flex:2"><label>简历 / 方向描述（可选；仅在题目留空时用于 AI 定方向）</label>
+                    <textarea id="pl-resume" style="min-height:56px" placeholder="粘贴个人简历、擅长技术或想做的方向；留空则沿用「科研画像」中已保存的方向"></textarea></div>
+                </div>
+                <div class="row">
+                  <div><label>文献源</label><input id="pl-sources" value="arxiv,openalex,crossref,s2"></div>
+                  <div><label>每源上限</label><input id="pl-limit" type="number" value="20"></div>
+                  <div><label>收录篇数</label><input id="pl-collect" type="number" value="30"></div>
+                  <div><label>精读篇数</label><input id="pl-digest" type="number" value="3"></div>
+                </div>
+                <label class="check-line"><input type="checkbox" id="pl-need-review"> 题目合格后提交人工审批（默认不送审，自动继续）</label>
+              </div>
+            </details>
+
+            <div class="act-row">
+              <button class="run" id="pl-run">开始全流程</button>
+              <button class="run ghost" id="pl-resume-btn" style="margin-top:0">断点续跑</button>
+              <button class="run ghost" id="pl-reset" style="margin-top:0">重置</button>
             </div>
             <span class="status" id="pl-status"></span>
-            <p class="chat-hint">实验在本机真实执行（numpy/scikit-learn，3 个随机种子），论文数字只允许来自 results.json；盲审 3 位审稿人，达标 ≥7.5 或达轮次上限后进入查重与终稿；查重与调研语料（文献库）比对，高重合段落自动改写；终稿 Word 自动存入「我的论文」。全过程约 20–40 分钟，后台执行，可随时离开页面。</p>
-            <div class="out hidden" id="pl-out"><div class="md" id="pl-md"></div></div>
-            <div id="pf-stages" style="margin-top:10px"></div>
+            <p class="act-note">全程 20–40 分钟，后台执行，可随时离开页面（每 20 秒自动刷新进度）。</p>
+          </div>
+
+          <div class="card">
+            <h4 class="sec-title">运行进度</h4>
+            <p class="sec-sub">选题链路与论文链路的逐环节状态；失败与受阻环节会标明原因与续跑方式。</p>
+            <div id="pf-stages"></div>
             <div id="pf-report" class="md" style="margin-top:10px"></div>
+            <div class="out hidden" id="pl-out" style="margin-top:10px"><div class="md" id="pl-md"></div></div>
           </div>
         </div>
       </div>
@@ -1305,7 +1370,7 @@
       <div class="card" id="wb-quick">
         <h3 style="margin-top:0">常用功能</h3>
         <div class="bpm-acts" style="flex-wrap:wrap">
-          <button class="run" data-goto="thesis">论文（十步走 + 全流程）</button>
+          <button class="run" data-goto="thesis">论文创作</button>
           <button class="run ghost" data-goto="search">文献检索</button>
           <button class="run ghost" data-goto="reflib">文献库</button>
           <button class="run ghost" data-goto="bpm">流程中心</button>

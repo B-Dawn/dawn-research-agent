@@ -193,7 +193,7 @@ async function doLogout() {
 const TITLES = {
   workbench: ["工作台", "总览：待办、流程进度、十步走与全流程状态。"],
   chat: ["智能对话", "自然语言操作入口：检索、矩阵、选刊、多步任务与审批查询。"],
-  thesis: ["论文", "一条流水线跑到底：定方向/定题 → 文献调研 → 问询定题 →（可选审批）→ 本机真实实验 → 论文 → 盲审修改 → 查重 → Word 终稿入库。左侧附「论文引导」十步走。"],
+  thesis: ["论文创作", "一条流水线跑到底：选题 → 文献调研 → 问询定题 →（可选审批）→ 本机真实实验 → 论文初稿 → 盲审修改 → 查重改写 → Word 终稿存入「我的论文」。左侧为「论文引导」十步走。"],
   paperfull: ["论文全流程", "（已合并到「论文」）从题目到终稿：问询→实验（本机真实训练）→论文→盲审→修改→终稿。"],
   guide: ["论文十步走", "（已合并到「论文」）按十个阶段推进论文，进度自动保存。"],
   bpm: ["流程中心", "审批流转：流程定义、发起、待办办理（通过/驳回/转办/委派/加签/抄送）与流程跟踪。"],
@@ -306,7 +306,7 @@ function addAgent(md) {
 // ---------------- 对话联动：module → 平台功能映射 ----------------
 const MODULE_INFO = {
   memory:   { tab: "memory",   label: "长期记忆",     icon: "🧠", changed: true },
-  workflow: { tab: "thesis",   label: "论文",          icon: "🧭", changed: true },
+  workflow: { tab: "thesis",   label: "论文创作",      icon: "🧭", changed: true },
   bpm:      { tab: "bpm",      label: "流程中心",     icon: "🔀", changed: true },
   mypaper:  { tab: "mypaper",  label: "我的论文",     icon: "📄" },
   journal:  { tab: "journal",  label: "选刊",         icon: "📮" },
@@ -342,20 +342,20 @@ function renderChatActions(module) {
   }
   // AI 自由问答：追加平台功能快捷入口
   if (module === "ask") {
-    parts.push('<button class="chat-act-btn ghost" onclick="switchTab(\'search\')">🔍 检索文献</button>');
-    parts.push('<button class="chat-act-btn ghost" onclick="switchTab(\'journal\')">📮 选刊</button>');
-    parts.push('<button class="chat-act-btn ghost" onclick="switchTab(\'recommend\')">🎯 方向推荐</button>');
-    parts.push('<button class="chat-act-btn ghost" onclick="switchTab(\'memory\')">🧠 记住结论</button>');
-    parts.push('<button class="chat-act-btn ghost" onclick="switchTab(\'thesis\')">⚡ 一键全流程</button>');
+    parts.push('<button class="chat-act-btn ghost" onclick="switchTab(\'search\')">检索文献</button>');
+    parts.push('<button class="chat-act-btn ghost" onclick="switchTab(\'journal\')">选刊</button>');
+    parts.push('<button class="chat-act-btn ghost" onclick="switchTab(\'recommend\')">方向推荐</button>');
+    parts.push('<button class="chat-act-btn ghost" onclick="switchTab(\'memory\')">记住结论</button>');
+    parts.push('<button class="chat-act-btn ghost" onclick="switchTab(\'thesis\')">一键全流程</button>');
   }
   // 流程/全流程类回复：给一键续跑入口
   if (module === "workflow" || module === "bpm") {
-    parts.push('<button class="chat-act-btn ghost" onclick="switchTab(\'thesis\')">⚡ 一键全流程</button>');
+    parts.push('<button class="chat-act-btn ghost" onclick="switchTab(\'thesis\')">一键全流程</button>');
   }
   // 智能体回复：给工具清单入口，方便了解能力边界
   if (module === "agent" || module === "ask") {
-    parts.push('<button class="chat-act-btn ghost" onclick="chatQuick(\'你会什么\')">🧰 我会什么</button>');
-    parts.push('<button class="chat-act-btn ghost" onclick="switchTab(\'thesis\')">⚡ 一键全流程</button>');
+    parts.push('<button class="chat-act-btn ghost" onclick="chatQuick(\'你会什么\')">我会什么</button>');
+    parts.push('<button class="chat-act-btn ghost" onclick="switchTab(\'thesis\')">一键全流程</button>');
   }
   return '<div class="chat-actions">' + parts.join("") + '</div>';
 }
@@ -895,7 +895,9 @@ function renderGuide() {
     '" data-id="' + s.id + '"><span class="tick">' + (_gdDone[s.id] ? "✓" : "") + '</span>' + s.t + '</span>' +
     (i < GD_STEPS.length - 1 ? '<span class="g-arrow">→</span>' : "")).join("");
   const n = Object.keys(_gdDone).length;
-  $("gd-progress").textContent = "进度：" + n + " / " + GD_STEPS.length + (n === GD_STEPS.length ? " 🎉 全部完成，论文已经在路上了！" : "");
+  $("gd-progress").textContent = "已完成 " + n + " / " + GD_STEPS.length +
+    (n === GD_STEPS.length ? "　全部完成，已进入写作流程" : "");
+  if ($("gd-bar")) $("gd-bar").style.width = Math.round(n / GD_STEPS.length * 100) + "%";
   box.querySelectorAll(".g-node").forEach(nd => nd.addEventListener("click", () => selectStep(GD_STEPS.find(s => s.id === nd.dataset.id))));
 }
 function selectStep(step) {
@@ -942,9 +944,10 @@ function plRenderStages(stages) {
 async function plLoadState() {
   const r = await post("pipeline", { action: "state" });
   if (!r || !r.ok) return;
+  _plStages = (r.state || {}).stages || _plStages;
+  renderThesisStrip();
   $("pl-out").classList.remove("hidden");
-  $("pl-md").innerHTML = renderMarkdown(r.report_md || "") +
-    '<h4>环节明细</h4>' + plRenderStages((r.state || {}).stages);
+  $("pl-md").innerHTML = '<h4>选题链路明细</h4>' + plRenderStages((r.state || {}).stages);
 }
 async function plRun(opts, label) {
   setStatus("pl-status", (label || "全流程") + " 启动中…");
@@ -3015,6 +3018,39 @@ let _pfTimer = null;
 function pfIcon(st) {
   return { ok: "✅", warn: "⚠️", blocked: "⛔", fail: "❌", skip: "⏭️", todo: "·" }[st] || "·";
 }
+// ---------------- 论文创作：阶段条（选题链路 + 论文链路） ----------------
+let _plStages = [], _pfStages = {};
+const PL_PHASES = [
+  { name: "选题",     src: "pl", ids: ["direction", "search", "collect", "matrix"] },
+  { name: "文献精读", src: "pl", ids: ["digest"] },
+  { name: "问询定题", src: "pl", ids: ["socratic", "topic"] },
+  { name: "实验",     src: "pf", ids: ["exp_plan", "exp_script", "exp_run", "exp_analyze"] },
+  { name: "论文初稿", src: "pf", ids: ["paper_gen"] },
+  { name: "盲审修改", src: "pf", ids: ["review", "revise"] },
+  { name: "查重终稿", src: "pf", ids: ["dedup", "final", "deposit"] },
+];
+function _stOf(src, id) {
+  if (src === "pl") {
+    const s = (_plStages || []).find(x => x.id === id);
+    return (s && s.status) || "todo";
+  }
+  const v = (_pfStages || {})[id];
+  return (v && v.status) || "todo";
+}
+function renderThesisStrip() {
+  const box = $("pl-strip");
+  if (!box) return;
+  box.innerHTML = PL_PHASES.map(ph => {
+    const sts = ph.ids.map(id => _stOf(ph.src, id));
+    let cls = "";
+    if (sts.some(x => x === "fail" || x === "blocked")) cls = "bad";
+    else if (sts.every(x => x === "ok" || x === "skip" || x === "warn") &&
+             sts.some(x => x === "ok" || x === "skip")) cls = "done";
+    else if (sts.some(x => x === "ok" || x === "warn")) cls = "run";
+    const tip = ph.ids.map(id => id + "=" + _stOf(ph.src, id)).join(" · ");
+    return '<span class="strip-item ' + cls + '" title="' + esc(tip) + '"><i class="dot"></i>' + esc(ph.name) + "</span>";
+  }).join('<span class="strip-sep">·</span>');
+}
 async function pfBoot() {
   await pfRefresh();
   plLoadState();
@@ -3023,6 +3059,8 @@ async function pfBoot() {
 async function pfRefresh() {
   const r = await post("paperflow", { action: "status" });
   if (!r || !r.ok) { setStatus("pf-report", (r && r.error) || "加载失败", "err"); return; }
+  _pfStages = r.stages || {};
+  renderThesisStrip();
   const box = $("pf-stages");
   if (box) {
     const rows = Object.values(r.stages || {});
