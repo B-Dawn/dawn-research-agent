@@ -24,6 +24,7 @@ import model_bridge as model
 import workbench as wb
 import builtin
 import papertpl
+import runlog
 import team_store as store
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1348,12 +1349,25 @@ def run(by, opts=None):
     if new_topic:
         cache["topic"] = new_topic
     results = {}
+    try:
+        _planned = only or [x for x in _STAGE_ORDER
+                            if force or (stages.get(x) or {}).get("status") != "ok"]
+        runlog.begin("论文全流程",
+                     title=cache.get("refined_topic") or cache.get("topic") or new_topic or "",
+                     total=len(_planned))
+    except Exception:
+        pass
 
     def _stage(sid):
         try:
             r = _RUNNERS[sid](by, opts, cache) or {"status": "fail", "error": "无返回"}
         except Exception as e:
             r = {"status": "fail", "error": "%s：%s" % (type(e).__name__, str(e)[:200])}
+        try:
+            runlog.step((_STAGE_BY_ID.get(sid) or {}).get("name") or sid,
+                        r.get("status") or "todo", r.get("note") or r.get("error") or "")
+        except Exception:
+            pass
         if r.get("status") == "fail" and re.search(r"(401|403|429|未配置|不可用|Key)", str(r.get("error") or "")):
             r = {"status": "blocked", "needs": "ai",
                  "error": "模型暂不可用：%s" % str(r["error"])[:140]}
@@ -1407,6 +1421,12 @@ def run(by, opts=None):
             "outputs": outs, "done": bool((cache.get("meta_review") or {}).get("pass")),
             "ts": _now()}
     _set_user(by, data)
+    try:
+        dep = (stages.get("deposit") or {})
+        runlog.end(ok=(dep.get("status") == "ok"), note=dep.get("note") or "论文全流程结束",
+                   outputs={k: os.path.basename(v) for k, v in outs.items()})
+    except Exception:
+        pass
     return {"ok": True, "stages": state(by)["stages"], "topic": data["topic"],
             "round": data["round"], "scores": data["scores"], "outputs": outs,
             "done": data["done"], "report_md": report_md(state(by))}

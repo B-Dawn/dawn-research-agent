@@ -32,6 +32,7 @@ import model_bridge as model
 import workbench as wb
 import bpm
 import builtin
+import runlog
 import team_store as store
 
 from lib import sources
@@ -580,6 +581,15 @@ def run(by, opts=None):
             opts["query"] = given_topic
     cache["direction"] = cache.get("direction") or prev.get("direction") or ""
     results = {}
+    try:
+        _planned = only or [x["id"] for x in STAGES
+                            if force or (stages.get(x["id"]) or {}).get("status") != "ok"]
+        runlog.begin("论文全流程" if full else "选题全流程",
+                     title=given_topic or cache.get("direction") or "",
+                     note="一键全流程" if not only else "重跑指定环节",
+                     total=len(_planned))
+    except Exception:
+        pass
 
     for sid in _STAGE_ORDER:
         if given_topic and full and sid in ("direction", "socratic", "topic", "review") and not only:
@@ -606,6 +616,11 @@ def run(by, opts=None):
             r = _RUNNERS[sid](by, opts, cache) or {"status": "fail", "error": "无返回"}
         except Exception as e:
             r = {"status": "fail", "error": "%s：%s" % (type(e).__name__, e)}
+        try:
+            runlog.step(st["name"], r.get("status") or "todo",
+                        r.get("note") or r.get("error") or "")
+        except Exception:
+            pass
         # 把「模型不可用」类错误统一归类为 blocked（引导配置后从断点续跑，而非报成失败）
         if r.get("status") == "fail" and _KEYERR.search(str(r.get("error") or "")):
             r = {"status": "blocked", "needs": "ai",
@@ -658,6 +673,12 @@ def run(by, opts=None):
     }
     _set_user(by, data)
     guide = _mark_guide(by, stages)
+    if not full:
+        try:
+            runlog.end(ok=True, note="选题流程结束：%d 个环节已完成" % len(
+                [x for x in stages.values() if (x or {}).get("status") == "ok"]))
+        except Exception:
+            pass
     return {"ok": True, "stages": state(by)["stages"], "results": results,
             "topic": data["topic"], "direction": data["direction"],
             "review_inst": data["review_inst"], "guide_steps": guide,

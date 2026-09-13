@@ -3059,6 +3059,7 @@ function renderThesisStrip() {
   }).join('<span class="strip-sep">·</span>');
 }
 async function pfBoot() {
+  startLive();
   await pfRefresh();
   plLoadState();
   if (!_pfTimer) _pfTimer = setInterval(() => { pfRefresh(); plLoadState(); }, 20000);   // 全流程耗时长，自动轮询
@@ -3095,6 +3096,99 @@ const pfRun = async () => {
   const r = await post("paperflow", { action: "run", topic: topic });
   setStatus("pf-report", r && r.ok ? "已启动" : ((r && r.error) || "启动失败"), r && r.ok ? "ok" : "err");
 };
+
+
+// ================================================================
+// 实时运行监控（工作台置顶面板 + 论文创作页内嵌实时条）
+// ================================================================
+const LIVE_ZH = { ok: "完成", warn: "注意", fail: "失败", blocked: "受阻", skip: "跳过", run: "进行中", todo: "待开始" };
+let _liveTimer = null;
+function _paneVisible(tab) {
+  const el = document.querySelector('[data-pane="' + tab + '"]');
+  return el && !el.classList.contains("hidden");
+}
+function _fmtSec(s) {
+  s = Math.max(0, Math.round(s || 0));
+  return (s >= 3600 ? Math.floor(s / 3600) + "h" : "") + Math.floor((s % 3600) / 60) + "m" + (s % 60) + "s";
+}
+async function startLive() {
+  liveTick();
+  if (!_liveTimer) _liveTimer = setInterval(liveTick, 2500);
+}
+async function liveTick() {
+  if (!_paneVisible("workbench") && !_paneVisible("thesis")) return;
+  const d = await post("runstate", { action: "state" });
+  if (d && d.ok) renderLive(d);
+}
+function renderLive(d) {
+  const running = !!d.running, inter = !!d.interrupted;
+  const pct = ((d.progress || {}).percent) || 0;
+  const cur = d.current || "";
+  const head = (d.kind || "全流程") + (d.title ? "：" + d.title : "");
+  // —— 工作台面板 ——
+  if ($("live-title")) {
+    $("live-title").textContent = running ? head : (d.finished_at ? "最近一次运行：" + head : "当前没有正在执行的任务");
+  }
+  if ($("live-meta")) {
+    $("live-meta").innerHTML = (running ? '<span class="live-dot on"></span>运行中'
+      : inter ? '<span class="live-dot err"></span>已中断（进程可能被终止）'
+      : '<span class="live-dot off"></span>空闲') +
+      (d.pf_round ? '<br>盲审轮次：' + d.pf_round + (d.pf_scores && d.pf_scores.length ? '（均分 ' + d.pf_scores.join(" → ") + '）' : '') : '') +
+      (d.updated_at ? '<br>更新于 ' + esc(d.updated_at) : '');
+  }
+  if ($("live-now")) {
+    $("live-now").innerHTML = running
+      ? '正在执行：<span class="cur">' + esc(cur || "准备中") + '</span>　·　已用时 ' + _fmtSec(d.elapsed_sec) +
+        '　·　已完成 ' + ((d.progress || {}).done || 0) + ' / ' + ((d.progress || {}).total || 0) + ' 环节'
+      : (d.finished_at ? '结束于 ' + esc(d.finished_at) + '　·　' + esc((d.result || {}).note || "") : "点击「论文创作 → 开始全流程」后，这里会实时显示每一步。");
+  }
+  if ($("live-bar")) $("live-bar").style.width = pct + "%";
+  if ($("live-steps")) {
+    const rows = (d.steps || []).slice().reverse();
+    $("live-steps").innerHTML = rows.length ? rows.map(x => {
+      const cls = x.status === "run" ? "run" : (x.status === "fail" || x.status === "blocked") ? "fail" : (x.status === "ok" ? "ok" : "");
+      return '<div class="live-step ' + cls + '"><span class="st">' + (LIVE_ZH[x.status] || x.status || "") + '</span>' +
+        '<span class="nm">' + esc(x.name || "") + (x.note ? '<span class="note">' + esc(x.note) + '</span>' : '') + '</span>' +
+        '<span class="sec">' + (x.sec ? x.sec + "s" : "") + '</span></div>';
+    }).join("") : '<div class="live-step"><span class="st">—</span><span class="nm">暂无运行记录</span></div>';
+  }
+  if ($("live-log")) {
+    const evs = (d.events || []);
+    $("live-log").innerHTML = evs.length ? evs.map(e =>
+      '<div><span class="t">' + esc((e.ts || "").slice(11)) + '</span>' + esc(e.text || "") + '</div>').join("")
+      : '<div>（等待任务启动）</div>';
+    $("live-log").scrollTop = $("live-log").scrollHeight;
+  }
+  if ($("live-out")) {
+    const o = d.outputs || {}, f = d.format || {}, a = d.assets || {};
+    const bits = [];
+    if (Object.keys(o).length) bits.push("产物：<b>" + esc(Object.keys(o).join("、")) + "</b>");
+    if (a.figures) bits.push("图表：<b>" + a.figures + "</b> 张 / 参考文献 <b>" + (a.refs || 0) + "</b> 条");
+    if (f.stats) bits.push("版式：图 <b>" + (f.stats.pictures || 0) + "</b> / 表 <b>" + (f.stats.tables || 0) +
+      "</b> / 参考文献 <b>" + (f.stats.refs || 0) + "</b> 条" + (f.ok ? "（自检通过）" : "（自检有问题）"));
+    if (d.mypaper_id) bits.push("已存入「我的论文」（条目 " + esc(d.mypaper_id) + "）");
+    $("live-out").innerHTML = bits.join("　·　");
+  }
+  // —— 论文创作页内嵌条 ——
+  if ($("pf-live-cur")) {
+    $("pf-live-cur").innerHTML = running
+      ? '<b>运行中</b>　正在执行：<span style="color:var(--accent);font-weight:600">' + esc(cur || "准备中") + '</span>'
+      : (inter ? '<b style="color:var(--err)">已中断</b>　可点「断点续跑」继续'
+               : (d.finished_at ? '最近一次运行已结束（' + esc(d.finished_at) + '）' : "当前没有正在执行的任务"));
+  }
+  if ($("pf-live-meta")) {
+    $("pf-live-meta").textContent = (running || inter ? "已用时 " + _fmtSec(d.elapsed_sec) + "　·　" : "") +
+      "完成 " + ((d.progress || {}).done || 0) + " / " + ((d.progress || {}).total || 0);
+  }
+  if ($("pf-live-bar")) $("pf-live-bar").style.width = pct + "%";
+  if ($("pf-live-log")) {
+    const evs = (d.events || []).slice(-8);
+    $("pf-live-log").innerHTML = evs.length ? evs.map(e =>
+      '<div>' + esc((e.ts || "").slice(11)) + "　" + esc(e.text || "") + '</div>').join("")
+      : "（点击「开始全流程」后，这里会实时显示每一步在做什么）";
+    $("pf-live-log").scrollTop = $("pf-live-log").scrollHeight;
+  }
+}
 
 
 // ================================================================
@@ -3146,6 +3240,7 @@ async function biGate() {
 // ================================================================
 let _wbLoaded = false;
 async function bootWorkbench(force) {
+  startLive();
   if (_wbLoaded && !force) return;
   const box = $("wb-cards"), st = $("wb-stages");
   const r = await post("workbench", { action: "overview" });

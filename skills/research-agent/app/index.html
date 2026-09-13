@@ -217,6 +217,37 @@
   .page-head>div:first-child{flex:1;min-width:0}
   .strip-item{padding:5px 12px}
   @media(max-width:920px){.thesis-layout{flex-direction:column}.guide-rail{width:100%;position:static;max-height:none;padding-right:0}}
+  /* ---------- 实时运行监控 ---------- */
+  .live-head{display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap;align-items:flex-start}
+  .live-meta{font-size:12px;color:var(--muted);text-align:right;line-height:1.8;white-space:nowrap}
+  .live-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--border);margin-right:6px;vertical-align:1px}
+  .live-dot.on{background:var(--ok);animation:bi-pulse 1.2s ease-in-out infinite}
+  .live-dot.off{background:var(--muted)}
+  .live-dot.err{background:var(--err)}
+  .live-grid{display:flex;gap:18px;flex-wrap:wrap;margin-top:14px}
+  .live-col{flex:1;min-width:290px}
+  .live-h{margin:0 0 8px;font-size:13px;color:var(--accent2)}
+  .live-steps{max-height:280px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:6px 10px;background:var(--panel2)}
+  .live-step{display:flex;gap:8px;font-size:12.5px;padding:5px 0;border-bottom:1px dashed var(--border);align-items:baseline}
+  .live-step:last-child{border-bottom:none}
+  .live-step .st{width:48px;flex-shrink:0;color:var(--muted);font-size:11.5px}
+  .live-step .nm{flex:1;min-width:0;color:var(--text)}
+  .live-step .note{color:var(--muted);font-size:11.5px;display:block;margin-top:2px}
+  .live-step .sec{color:var(--muted);font-size:11px;flex-shrink:0}
+  .live-step.ok .st{color:var(--ok)}
+  .live-step.fail .st,.live-step.blocked .st{color:var(--err)}
+  .live-step.run .st{color:var(--accent);font-weight:700}
+  .live-log{max-height:280px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:8px 10px;background:var(--code-bg);color:var(--code-fg);font-size:11.5px;line-height:1.75;font-family:ui-monospace,Consolas,Menlo,monospace}
+  .live-log div{white-space:pre-wrap;word-break:break-word}
+  .live-log .t{color:#8fa6c4;margin-right:6px}
+  .live-out{margin-top:12px;font-size:12.5px;color:var(--muted);line-height:1.8}
+  .live-out b{color:var(--text)}
+  .live-now{margin-top:10px;font-size:12.5px;color:var(--text)}
+  .live-now .cur{color:var(--accent);font-weight:600}
+  /* 论文创作页内嵌实时条 */
+  .pf-live{margin-top:12px;border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:var(--panel2)}
+  .pf-live .row1{display:flex;justify-content:space-between;gap:10px;font-size:12.5px;align-items:baseline;flex-wrap:wrap}
+  .pf-live .log{margin-top:8px;max-height:120px;overflow:auto;font-family:ui-monospace,Consolas,monospace;font-size:11.5px;line-height:1.7;color:var(--muted);white-space:pre-wrap}
   /* ---------- 流程中心（BPM） ---------- */
   .bpm-tabs{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0 0}
   .bpm-tab{background:var(--panel2);border:1px solid var(--border);color:var(--muted);border-radius:8px;padding:6px 12px;font-size:12.5px;cursor:pointer;transition:.15s}
@@ -1352,7 +1383,15 @@
               <button class="run ghost" id="pl-reset" style="margin-top:0">重置</button>
             </div>
             <span class="status" id="pl-status"></span>
-            <p class="act-note">全程 20–40 分钟，后台执行，可随时离开页面（每 20 秒自动刷新进度）。</p>
+            <div class="pf-live" id="pf-live">
+              <div class="row1">
+                <span id="pf-live-cur">当前没有正在执行的任务</span>
+                <span id="pf-live-meta" style="color:var(--muted)"></span>
+              </div>
+              <div class="bar" style="margin:8px 0 4px"><i id="pf-live-bar"></i></div>
+              <div class="log" id="pf-live-log">（点击「开始全流程」后，这里会实时显示每一步在做什么）</div>
+            </div>
+            <p class="act-note">全程 20–40 分钟，后台执行；本页与「工作台 → 实时运行监控」都会实时刷新，可随时离开。</p>
           </div>
 
           <div class="card">
@@ -1366,6 +1405,28 @@
       </div>
     </section>
     <section data-pane="workbench" class="hidden">
+      <div class="card" id="wb-live">
+        <div class="live-head">
+          <div>
+            <span class="kicker">实时运行监控</span>
+            <h3 id="live-title" style="margin:4px 0 0">当前没有正在执行的任务</h3>
+            <div class="live-now" id="live-now"></div>
+          </div>
+          <div class="live-meta" id="live-meta"><span class="live-dot off"></span>空闲</div>
+        </div>
+        <div class="bar"><i id="live-bar"></i></div>
+        <div class="live-grid">
+          <div class="live-col">
+            <h4 class="live-h">环节时间线</h4>
+            <div id="live-steps" class="live-steps"><div class="live-step"><span class="st">—</span><span class="nm">暂无运行记录</span></div></div>
+          </div>
+          <div class="live-col">
+            <h4 class="live-h">实时日志</h4>
+            <div id="live-log" class="live-log"><div>（等待任务启动）</div></div>
+          </div>
+        </div>
+        <div class="live-out" id="live-out"></div>
+      </div>
       <div class="card" id="wb-cards"><h3 style="margin-top:0">工作总览</h3><p class="chat-hint">加载中…</p></div>
       <div class="card" id="wb-quick">
         <h3 style="margin-top:0">常用功能</h3>
@@ -1378,7 +1439,7 @@
           <button class="run ghost" data-goto="chat">智能对话</button>
         </div>
       </div>
-      <div class="card" id="wb-stages"><h3 style="margin-top:0">进行中的流程</h3><p class="chat-hint">加载中…</p></div>
+      <div class="card" id="wb-stages"><h3 style="margin-top:0">流程环节明细</h3><p class="chat-hint">加载中…</p></div>
     </section>
     <!-- 论文十步走 + 论文全流程 已合并到上方 thesis pane -->
 

@@ -46,6 +46,7 @@ import bpm  # noqa: E402  流程引擎（JeecgBoot/Flowable 风格 BPM）
 import pipeline  # noqa: E402  全流程编排（①定方向→②调研→③创新点/可行性→④苏格拉底定题→⑤人工审核）
 import paperflow  # noqa: E402  论文全流程（问询→实验训练→论文→盲审→修改→终稿）
 import builtin  # noqa: E402  内置思考方向（内置技能 + 确定性门禁）
+import runlog  # noqa: E402  运行状态与事件流（实时监控）
 import agent  # noqa: E402  智能体内核（规划→工具调用→观察→反思，ReAct/Plan-Execute/Reflection）
 
 # 服务端内存：保存最近一次检索结果，供「对比矩阵」直接使用
@@ -56,7 +57,7 @@ ADMIN_ONLY_APIS = ("model_set", "model_profiles")
 
 STATIC_DIR = HERE
 INDEX_FILE = os.path.join(STATIC_DIR, "index.html")
-APP_VERSION = "1.8.0"  # 版本号唯一来源：改这里，页面（标题/登录页/侧栏）自动同步
+APP_VERSION = "1.9.0"  # 版本号唯一来源：改这里，页面（标题/登录页/侧栏）自动同步
 APPJS_FILE = os.path.join(STATIC_DIR, "app.js")
 
 
@@ -1260,6 +1261,10 @@ def api_pipeline(params):
                     pipeline.run(by, opts)
                 except Exception as e:
                     print("pipeline full run 异常：%s" % e)
+                    try:
+                        runlog.end(ok=False, note="后台执行异常：%s" % str(e)[:160])
+                    except Exception:
+                        pass
             threading.Thread(target=_worker, daemon=True).start()
             return {"ok": True, "started": True,
                     "note": "全流程已启动（后台执行，含本机真实训练；页面每 20 秒自动刷新进度）"}
@@ -1321,10 +1326,35 @@ def api_paperflow(params):
                 paperflow.run(by, opts)
             except Exception as e:
                 print("paperflow run 异常：%s" % e)
+                try:
+                    runlog.end(ok=False, note="后台执行异常：%s" % str(e)[:160])
+                except Exception:
+                    pass
         t = threading.Thread(target=_worker, daemon=True)
         t.start()
         return {"ok": True, "note": "论文全流程已启动（后台执行，请稍后刷新状态）"}
     return {"ok": False, "error": "未知 action：%s" % act}
+
+
+def api_runstate(params):
+    """实时运行监控：当前运行状态、环节时间线、事件流、产物（供工作台秒级刷新）。"""
+    action = params.get("action") or "state"
+    if action == "reset":
+        return {"ok": True, **runlog.reset()}
+    st = runlog.get()
+    by = _who(params)
+    # 产物与格式自检（若有）
+    try:
+        pf = paperflow.state(by)
+        st["outputs"] = pf.get("outputs") or {}
+        st["format"] = pf.get("format") or {}
+        st["assets"] = pf.get("assets") or {}
+        st["mypaper_id"] = pf.get("mypaper_id") or ""
+        st["pf_round"] = pf.get("round") or 0
+        st["pf_scores"] = pf.get("scores") or []
+    except Exception:
+        pass
+    return {"ok": True, **st}
 
 
 def api_workbench(params):
@@ -2236,6 +2266,7 @@ API_MAP = {
     "collab": api_collab,
     "guide": api_guide,
     "builtin": api_builtin,
+    "runstate": api_runstate,
     "digest": api_digest,
     "algo": api_algo,
     "autopaper": api_autopaper,
