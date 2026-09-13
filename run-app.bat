@@ -3,9 +3,10 @@ chcp 65001 >nul
 REM 启动科研智能体 Web 应用（零依赖，标准库 http.server）
 setlocal
 set APP_DIR=%~dp0skills\research-agent\app
-REM 依次尝试：PATH 中的 python → py 启动器 → Python 官方安装目录
+REM 依次尝试：托管 venv（含 matplotlib/numpy/sklearn/python-docx）→ PATH 中的 python → py 启动器
 set PY=
-where python >nul 2>nul && set PY=python
+if exist "%USERPROFILE%\.workbuddy\binaries\python\envs\default\Scripts\python.exe" set PY="%USERPROFILE%\.workbuddy\binaries\python\envs\default\Scripts\python.exe"
+if "%PY%"=="" where python >nul 2>nul && set PY=python
 if "%PY%"=="" where py >nul 2>nul && set PY=py -3
 if "%PY%"=="" (
   for /d %%P in ("%LocalAppData%\Programs\Python\Python*") do set PY=%%P\python.exe

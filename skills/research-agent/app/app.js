@@ -230,7 +230,7 @@ function switchTab(tab) {
   $("tabSub").textContent = TITLES[tab][1];
   if (tab === "team") { loadMembers(); refreshTasks(); refreshPapers(); fillPartnerSelects(); }
   if (tab === "collab") { loadDir(); loadInvites(); }
-  if (tab === "lab") { refreshExps(); refreshReps(); fillPartnerSelects(); }
+  if (tab === "lab") { refreshExps(); refreshReps(); fillPartnerSelects(); loadLabPfExp(); }
   if (tab === "algo") { loadTpPapers(); listMine(); }
   if (tab === "profile") { fillProfileExtra(); loadDirection(); }
   if (tab === "modelapi") { refreshModelStatus(); }
@@ -2116,6 +2116,77 @@ async function refreshExps() {
   fillExpSel("ex-sel");
   $("lab-tables").innerHTML = renderMarkdown(r.markdown || "**实验台账**：暂无。");
 }
+
+// —— 论文实验总览：把「论文创作」自动跑的实验接到实验台账页（联动） ——
+async function loadLabPfExp() {
+  const box = $("lab-pf-exp");
+  if (!box) return;
+  const r = await post("paperflow", { action: "status" });
+  const exp = (r && r.experiment) || null;
+  if (!exp || !exp.plan) {
+    box.innerHTML = '<p class="chat-hint">论文创作页还没有跑过实验。去「论文创作」启动全流程后，这里会展示实验设计全貌。</p>';
+    return;
+  }
+  // 复用论文创作页的实验渲染，外加「导入台账」按钮
+  const tmp = document.createElement("div");
+  tmp.innerHTML = (function () {
+    const st = exp.stages || {};
+    const chip = (sid, label) => {
+      const s = st[sid] || {};
+      const ic = { ok: "✅", fail: "❌", blocked: "⛔", warn: "⚠️", todo: "○", run: "…" }[s.status] || "○";
+      return '<span class="chip">' + ic + ' ' + label + '</span>';
+    };
+    const planMd = exp.plan_md ? renderMarkdown(exp.plan_md) : '<p class="chat-hint">（无方案说明）</p>';
+    let tbl = "";
+    if ((exp.table || []).length) {
+      const groups = {};
+      exp.table.forEach(x => (groups[x.group] = groups[x.group] || []).push(x));
+      const rows = Object.entries(groups).map(([g, items]) =>
+        '<tr><td rowspan="' + items.length + '" style="vertical-align:top"><b>' + esc(g) + '</b></td>' +
+        items.map(it => '<td>' + esc(it.metric) + '</td><td>' + (it.mean != null ? Number(it.mean).toFixed(4) : "—") +
+          '</td><td>' + (it.std != null ? "±" + Number(it.std).toFixed(4) : "—") + '</td></tr>').join("")).join("");
+      tbl = '<table class="tbl" style="margin-top:10px"><tr><th>分组</th><th>指标</th><th>均值</th><th>±std</th></tr>' + rows + '</table>';
+    }
+    const analysis = exp.analysis ? renderMarkdown(exp.analysis) : '<p class="chat-hint">（结果分析尚未生成）</p>';
+    return '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">' +
+      chip("exp_plan", "方案") + chip("exp_script", "脚本") + chip("exp_run", "执行") +
+      chip("exp_analyze", "分析") + chip("assets", "图表") +
+      ' <button class="run ghost" id="lab-import-exp" style="margin:0 0 0 auto">导入台账</button></div>' +
+      '<h5 style="margin:8px 0 4px;color:var(--accent2);font-size:13px">实验设计说明</h5>' +
+      '<div class="md" style="font-size:13px">' + planMd + '</div>' +
+      (tbl ? '<h5 style="margin:12px 0 4px;color:var(--accent2);font-size:13px">真实结果（results.json）</h5>' + tbl : "") +
+      '<h5 style="margin:12px 0 4px;color:var(--accent2);font-size:13px">结果分析</h5>' +
+      '<div class="md" style="font-size:13px">' + analysis + '</div>';
+  })();
+  box.innerHTML = tmp.innerHTML;
+  const btn = $("lab-import-exp");
+  if (btn) btn.addEventListener("click", () => importPfExpToLedger(exp));
+}
+
+async function importPfExpToLedger(exp) {
+  // 把论文实验一键登记到实验台账（联动：自动实验 ↔ 人工台账）
+  const topic = (exp.plan && (exp.plan.rationale || "")) || "论文自动实验";
+  const name = ("论文全流程实验 · " + (exp.results && exp.results.n_flows ? exp.results.n_flows + " 流量" : "")).trim();
+  const seed = ((exp.plan && exp.plan.seeds) || []).join(",");
+  const first = (exp.table || [])[0];
+  const result = {};
+  (exp.table || []).forEach(r => { result[r.group + "." + r.metric] = Number(r.mean).toFixed(4); });
+  const r = await post("experiment", {
+    action: "add", name: name || "论文自动实验",
+    dataset: "仿真数据（论文全流程生成）", owner: "", status: "done",
+    seed: seed, hypothesis: (exp.plan && exp.plan.rationale) || ""
+  });
+  if (r.ok) {
+    // 若登记成功，回填结果（result 为对象，后端会 merge）
+    const exps = await post("experiment", { action: "list" });
+    const last = ((exps.experiments || []).slice(-1))[0];
+    if (last) await post("experiment", { action: "update", id: last.id, result: result });
+    refreshExps();
+    setStatus("ex-status-bar", "已导入实验台账（含指标结果）", "ok");
+  } else {
+    setStatus("ex-status-bar", (r.error || "导入失败"), "err");
+  }
+}
 $("ex-add").addEventListener("click", async () => {
   const name = $("ex-name").value.trim();
   if (!name) { setStatus("ex-status-bar", "实验名称不能为空", "err"); return; }
@@ -3088,6 +3159,59 @@ async function pfRefresh() {
       (r.outputs && Object.keys(r.outputs).length
         ? "<br><b>产物：</b>" + esc(Object.keys(r.outputs).join("、")) : "");
   }
+  renderPfExperiment(r.experiment);
+}
+
+// —— 实验设计面板：把「怎么设计、怎么做的」可视化 ——
+function renderPfExperiment(exp) {
+  const box = $("pf-exp");
+  if (!box) return;
+  if (!exp || !exp.plan) {
+    box.innerHTML = '<p class="chat-hint">尚未生成实验方案。跑完「实验方案 → 脚本 → 执行」后，这里会展示实验设计全貌。</p>';
+    return;
+  }
+  const st = exp.stages || {};
+  const chip = (sid, label) => {
+    const s = st[sid] || {};
+    const ic = { ok: "✅", fail: "❌", blocked: "⛔", warn: "⚠️", todo: "○", run: "…" }[s.status] || "○";
+    return '<span class="chip">' + ic + ' ' + label + '</span>';
+  };
+  // 1) 实验设计说明
+  const planMd = exp.plan_md ? renderMarkdown(exp.plan_md) : '<p class="chat-hint">（无方案说明）</p>';
+  // 2) 结果表
+  let tbl = "";
+  if ((exp.table || []).length) {
+    const groups = {};
+    exp.table.forEach(r => (groups[r.group] = groups[r.group] || []).push(r));
+    const rows = Object.entries(groups).map(([g, items]) =>
+      '<tr><td rowspan="' + items.length + '" style="vertical-align:top"><b>' + esc(g) + '</b></td>' +
+      items.map((it, i) => (i ? "" : "") + '<td>' + esc(it.metric) + '</td>' +
+        '<td>' + (it.mean != null ? Number(it.mean).toFixed(4) : "—") + '</td>' +
+        '<td>' + (it.std != null ? "±" + Number(it.std).toFixed(4) : "—") + '</td></tr>').join("")).join("");
+    tbl = '<table class="tbl" style="margin-top:10px"><tr><th>分组</th><th>指标</th><th>均值</th><th>±std</th></tr>' +
+      rows + '</table>';
+  }
+  // 3) 分析
+  const analysis = exp.analysis ? renderMarkdown(exp.analysis) : '<p class="chat-hint">（结果分析尚未生成）</p>';
+  // 4) 脚本折叠
+  const script = exp.script_text
+    ? '<details style="margin-top:10px"><summary>查看实验脚本（' + esc(exp.script_path || "exp_uav_ids.py") +
+      '，来源：' + (exp.script_source === "ai" ? "AI 生成" : "内置兜底") + '）</summary>' +
+      '<pre style="max-height:360px;overflow:auto;background:var(--code-bg);color:var(--code-fg);padding:10px;border-radius:8px;font-size:11.5px;line-height:1.5">' +
+      esc(exp.script_text) + '</pre></details>'
+    : "";
+
+  box.innerHTML =
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">' +
+      chip("exp_plan", "方案") + chip("exp_script", "脚本") + chip("exp_run", "执行") +
+      chip("exp_analyze", "分析") + chip("assets", "图表") +
+    '</div>' +
+    '<h5 style="margin:8px 0 4px;color:var(--accent2);font-size:13px">实验设计说明</h5>' +
+    '<div class="md" style="font-size:13px">' + planMd + '</div>' +
+    (tbl ? '<h5 style="margin:12px 0 4px;color:var(--accent2);font-size:13px">真实结果（results.json）</h5>' + tbl : "") +
+    '<h5 style="margin:12px 0 4px;color:var(--accent2);font-size:13px">结果分析</h5>' +
+    '<div class="md" style="font-size:13px">' + analysis + '</div>' +
+    script;
 }
 const pfRun = async () => {
   const topic = ($("pf-topic") || {}).value || "";

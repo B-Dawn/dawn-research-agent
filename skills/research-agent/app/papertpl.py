@@ -222,24 +222,31 @@ def refs(by, limit=20):
     import workbench as wb
     items, seen = [], set()
 
-    def push(title, year, venue, link, source):
+    def push(title, year, venue, link, source, doi=""):
         t = (title or "").strip()
         if not t or t.lower() in seen:
             return
         seen.add(t.lower())
-        items.append((t, str(year or "").strip(), (venue or "").strip(), (link or "").strip(),
+        # 链接兜底：link 为空时用 doi 拼成可点开链接
+        link = (link or "").strip()
+        doi = (doi or "").strip()
+        if not link and doi:
+            link = doi if doi.lower().startswith(("http", "doi")) else "https://doi.org/" + doi.lstrip("doi:").lstrip(":")
+        items.append((t, str(year or "").strip(), (venue or "").strip(), link,
                       (source or "").strip()))
 
     try:
         for f in wb.rf_list(by):
             for p in (f.get("papers") or []):
-                push(p.get("title"), p.get("year"), p.get("venue"), p.get("link"), p.get("source"))
+                push(p.get("title"), p.get("year"), p.get("venue"), p.get("link"),
+                     p.get("source"), p.get("doi"))
     except Exception:
         pass
     try:
         import pipeline as pl
         for r in ((pl._u(by).get("cache") or {}).get("records") or []):
-            push(r.get("title"), r.get("year"), r.get("venue"), r.get("link"), r.get("source"))
+            push(r.get("title"), r.get("year"), r.get("venue"), r.get("link"),
+                 r.get("source"), r.get("doi"))
     except Exception:
         pass
 

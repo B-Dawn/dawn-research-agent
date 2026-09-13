@@ -102,15 +102,104 @@ def _set_user(by, data):
 
 def state(by):
     u = _u(by)
+    cache = u.get("cache") or {}
     return {"stages": u.get("stages") or {}, "topic": u.get("topic") or "",
             "round": u.get("round") or 0, "scores": u.get("scores") or [],
             "outputs": u.get("outputs") or {}, "done": u.get("done") or False,
-            "gate": (u.get("cache") or {}).get("gate_report") or {},
-            "format": (u.get("cache") or {}).get("format_report") or {},
-            "assets": {"figures": len((u.get("cache") or {}).get("figures") or []),
-                       "refs": len((u.get("cache") or {}).get("refs") or [])},
-            "dedup": (u.get("cache") or {}).get("dedup_report") or {},
-            "mypaper_id": (u.get("cache") or {}).get("mypaper_id") or ""}
+            "gate": cache.get("gate_report") or {},
+            "format": cache.get("format_report") or {},
+            "assets": {"figures": len(cache.get("figures") or []),
+                       "refs": len(cache.get("refs") or [])},
+            "dedup": cache.get("dedup_report") or {},
+            "mypaper_id": cache.get("mypaper_id") or "",
+            # —— 实验详情（供「实验设计」面板可视化，v1.11.0）——
+            "experiment": experiment_state(by)}
+
+
+def experiment_state(by):
+    """把实验全链路（方案/脚本/执行/分析/结果/图表）结构化暴露，供前端「实验设计」面板展示。
+    让用户能具体看懂：实验为什么这样设计、数据怎么生成、模型怎么构建、协议怎么对照、结果怎么得到。"""
+    u = _u(by)
+    cache = u.get("cache") or {}
+    plan = cache.get("exp_plan") or {}
+    res = cache.get("results") or {}
+    figs = cache.get("figures") or []
+    st = u.get("stages") or {}
+
+    def _s(sid):
+        x = st.get(sid) or {}
+        return {"status": x.get("status") or "todo", "note": x.get("note") or x.get("error") or "",
+                "detail": x.get("detail") or ""}
+
+    agg = res.get("aggregate") or {}
+    # 主结果表（只取含 mean 的指标项，便于前端渲染成对比表）
+    rows = []
+    for k, v in agg.items():
+        if isinstance(v, dict):
+            for mk, mv in v.items():
+                if isinstance(mv, dict) and "mean" in mv:
+                    rows.append({"group": k, "metric": mk,
+                                 "mean": mv.get("mean"), "std": mv.get("std")})
+    # 实验脚本正文（供前端「实验脚本」折叠查看，看懂每步怎么做）
+    script_text = ""
+    sp = os.path.join(_OUT_DIR, "exp_uav_ids.py")
+    if os.path.isfile(sp):
+        try:
+            with open(sp, encoding="utf-8") as f:
+                script_text = f.read()
+        except Exception:
+            script_text = ""
+    return {
+        "plan": plan,
+        "script_source": cache.get("script_source") or "",
+        "script_path": "exp_uav_ids.py",
+        "script_text": script_text,
+        "analysis": cache.get("analysis_md") or "",
+        "results": res,
+        "table": rows,
+        "figures": [{"caption": f.get("caption"), "file": os.path.basename(f.get("path") or "")}
+                    for f in figs],
+        "stages": {"exp_plan": _s("exp_plan"), "exp_script": _s("exp_script"),
+                   "exp_run": _s("exp_run"), "exp_analyze": _s("exp_analyze"),
+                   "assets": _s("assets")},
+        "plan_md": _exp_plan_md(plan, res),
+    }
+
+
+def _exp_plan_md(plan, res):
+    """把实验方案 JSON 转成人类可读的实验设计说明（确定性，不依赖模型）。
+    覆盖用户最想了解的：为什么这样设计、数据/模型/基线/消融/协议/指标分别怎么定的。"""
+    if not plan:
+        return ""
+    lines = []
+    d = plan.get("data") or {}
+    if d:
+        lines.append("**数据设计**：%d 节点 / %d 条流量；攻击类型 %s；特征 %s。" % (
+            d.get("nodes", "?"), d.get("n_flows", "?"),
+            "、".join(d.get("attacks") or ["?"]) or "?",
+            "、".join(d.get("features") or []) or "?"))
+    model = plan.get("model") or {}
+    if model:
+        lines.append("**模型组件**：%s" % "；".join("%s＝%s" % (k, v) for k, v in model.items()
+                                                    if str(v).strip()))
+    if plan.get("baselines"):
+        lines.append("**对比基线**：%s" % "、".join(plan["baselines"]))
+    if plan.get("ablations"):
+        lines.append("**消融实验**：%s" % "、".join(plan["ablations"]))
+    if plan.get("metrics"):
+        lines.append("**评估指标**：%s" % "、".join(plan["metrics"]))
+    if plan.get("seeds"):
+        lines.append("**随机种子**：%s（3 个取均值±std）" % "、".join(str(x) for x in plan["seeds"]))
+    if plan.get("rationale"):
+        lines.append("**为什么这样设计**：%s" % plan["rationale"])
+    # 附协议对照结论（若有）
+    agg = (res or {}).get("aggregate") or {}
+    if isinstance(agg.get("inflation"), dict):
+        infl = agg["inflation"]
+        lines.append("**协议对照（泄漏 vs 修正）**：%s" % "；".join(
+            "%s 高估 %.1f%%" % (k, float(v.get("mean", 0)) * 100)
+            for k, v in infl.items() if isinstance(v, dict) and "mean" in v))
+    return "\n".join(lines)
 
 
 def reset(by):
@@ -138,16 +227,42 @@ def _profile_md():
 
 
 def _parse_json(raw):
+    """从 AI 回复里稳健抽取 JSON。qwen3:8b 等模型 JSON 稳定性差：多余逗号、尾随文本、
+    缺失引号、LaTeX 反斜杠、单引号——逐层兜底，仍失败才抛错。"""
+    if not raw:
+        raise ValueError("AI 未返回内容")
     m = re.search(r"\{.*\}", raw, re.S)
     if not m:
         raise ValueError("AI 未返回 JSON")
     s = m.group(0)
-    try:
-        return json.loads(s)
-    except json.JSONDecodeError:
-        # 模型常在文本里写 LaTeX 反斜杠（如 \alpha），JSON 非法——把非法转义补成双反斜杠
-        fixed = re.sub(r'\\(?!["\\/bfnrtu])', r'\\\\', s)
-        return json.loads(fixed)
+    attempts = [s]
+    # 1) 去掉多余尾随逗号
+    attempts.append(re.sub(r",\s*([}\]])", r"\1", s))
+    # 2) 非法转义补双反斜杠（LaTeX）
+    attempts.append(re.sub(r'\\(?!["\\/bfnrtu])', r'\\\\', s))
+    attempts.append(re.sub(r',\s*([}\]])', r"\1",
+                           re.sub(r'\\(?!["\\/bfnrtu])', r'\\\\', s)))
+    # 3) 单引号换双引号（模型偶尔用单引号写 JSON）
+    attempts.append(s.replace("'", '"'))
+    # 4) 逐段切分：模型常在 JSON 中间插入说明文字（"Expecting ':' delimiter"），
+    #    去掉 key 后紧跟的非冒号文本、以及引号内换行导致的断裂
+    attempts.append(re.sub(r'(?m)^\s*[\w\u4e00-\u9fff][^:"]*$', '', s))
+    last = None
+    for a in attempts:
+        try:
+            return json.loads(a)
+        except json.JSONDecodeError as e:
+            last = e
+            continue
+    # 5) 彻底兜底：正则逐条提取 q/a 字段，重建最小可用结构（挽救不完整 JSON）
+    qs = re.findall(r'"q"\s*:\s*"([^"]*)"', raw)
+    as_ = re.findall(r'"a"\s*:\s*"([^"]*)"', raw)
+    if qs:
+        n = min(len(qs), len(as_))
+        return {"qa": [{"q": qs[i], "a": as_[i] if i < len(as_) else ""} for i in range(n)],
+                "verdict": {"qualified": n >= 3, "missing": [], "reason": "JSON 不完整，已逐条抽取"},
+                "refined_topic": "", "key_claims": []}
+    raise ValueError("JSON 解析失败：%s" % (str(last)[:120] if last else "未知"))
 
 
 def _ai(question, system=None, max_tokens=3000, temperature=0.3, skill=None):
@@ -157,7 +272,7 @@ def _ai(question, system=None, max_tokens=3000, temperature=0.3, skill=None):
         head = "\n\n".join(builtin.prefix(i) for i in ids)
         system = head + "\n\n" + (system or "")
     return model.quick_ask(question, system=system, max_tokens=max_tokens,
-                           temperature=temperature, timeout=300)
+                           temperature=temperature, timeout=120)
 
 
 def _write_out(name, text):
@@ -170,14 +285,14 @@ def _write_out(name, text):
 
 # ================================================================ ① 苏格拉底问询
 _SOC_SYS = (
-    "你是严格的苏格拉底式选题审查者，同时扮演提出追问的导师与回应追问的研究者。"
+    "你是苏格拉底式选题审查者，同时扮演提问导师与回应研究者。"
     "研究方向与个人画像已给出。请："
-    "1) 站在导师立场提出 8–12 条追问（覆盖：最小可检验命题、创新点取舍、与现有方法的本质区别、"
-    "数据来源与可信度、评估协议与基线公平性、复杂度与实时性、可解释性的验证方式、潜在致命弱点）；"
-    "2) 站在研究者立场**逐条给出具体、可检验、技术性**的回应（不得空话）；"
-    "3) 自评合格性。返回 STRICT JSON："
+    "1) 站在导师立场提出 5–6 条追问（覆盖：最小可检验命题、创新点取舍、与现有方法的本质区别、"
+    "数据来源与可信度、评估协议与基线公平性、潜在致命弱点）；"
+    "2) 站在研究者立场逐条给出具体、可检验、技术性的回应（不得空话）；"
+    "3) 自评合格性。只返回一个 STRICT JSON 对象（不要任何解释文字、不要 markdown 代码块）："
     '{"qa":[{"q":"追问","a":"回应"}],'
-    '"verdict":{"qualified":true/false,"missing":["…"],"reason":"…"},'
+    '"verdict":{"qualified":true,"missing":[],"reason":"..."},'
     '"refined_topic":"经问询校正后的最终题目",'
     '"key_claims":["主张1","主张2","主张3"]}。'
 )
@@ -200,19 +315,39 @@ def _run_socratic(by, opts, cache):
     topic = (opts.get("topic") or cache.get("topic") or "").strip()
     if not topic:
         return {"status": "fail", "error": "缺少论文题目"}
-    body = "论文题目：%s\n\n个人研究画像：\n%s" % (topic, _profile_md() or "（无）")
-    raw = _ai(body, system=_SOC_SYS, max_tokens=4000, skill="topic-inquiry")
-    data = _parse_json(raw)
+    # 方向描述补足上下文：直定题目时，问询需要方向/技术栈作为判断依据
+    direction = (opts.get("direction") or cache.get("direction") or "").strip()
+    body = "论文题目：%s\n\n研究方向与技术栈（供判断最小命题与可行性）：\n%s\n\n个人研究画像：\n%s" % (
+        topic, direction[:1200] if direction else "（未提供，请按题目本身推断）",
+        _profile_md() or "（无）")
+    raw = _ai(body, system=_SOC_SYS, max_tokens=1800, skill="topic-inquiry")
+    try:
+        data = _parse_json(raw)
+    except ValueError:
+        # 关键环节 JSON 解析失败：追加「只输出 JSON」指令重试一次
+        raw = _ai(body + "\n\n注意：只输出一个合法 STRICT JSON 对象，不要任何解释文字。",
+                  system=_SOC_SYS, max_tokens=1800, skill="topic-inquiry")
+        data = _parse_json(raw)
     qa = [{"q": str(x.get("q", "")), "a": str(x.get("a", ""))}
           for x in (data.get("qa") or []) if isinstance(x, dict)]
     verdict = data.get("verdict") or {}
-    qualified = bool(verdict.get("qualified")) and len(qa) >= 6
+    qualified = bool(verdict.get("qualified")) and len(qa) >= 4
     cache["socratic_qa"] = qa
     cache["key_claims"] = [str(x) for x in (data.get("key_claims") or [])][:5]
     # 题目由用户给定：AI 的"校正"只作参考附注，不覆盖原题目
     cache["topic_note"] = (data.get("refined_topic") or "").strip()
     cache["refined_topic"] = topic
     if not qualified:
+        # 题目由用户明确给定 + 已提供方向/画像时，自评不合格降级为 warn（不阻断），
+        # 但明确标注"问询未完全达标"，把缺失点留给用户与后续盲审把关。
+        if direction or _profile_md():
+            cache["socratic_warn"] = "问询自评未完全达标：%s（缺失：%s）" % (
+                verdict.get("reason") or "", "、".join(verdict.get("missing") or []) or "无")
+            return {"status": "warn",
+                    "note": "问询 %d 条并逐条回应，但自评未完全达标（已降级继续，缺失点供盲审把关）：%s"
+                            % (len(qa), (verdict.get("reason") or "")[:120]),
+                    "detail": "\n".join("**Q%d：%s**\n> %s" % (i + 1, x["q"], x["a"][:220])
+                                        for i, x in enumerate(qa))[:3000]}
         return {"status": "blocked", "needs": "ai",
                 "error": "问询自评未合格：%s（缺失：%s）——请补充方向描述后重跑"
                          % (verdict.get("reason") or "", "、".join(verdict.get("missing") or []) or "无")}
@@ -252,7 +387,12 @@ def _run_exp_plan(by, opts, cache):
             % (topic, "\n".join("Q:%s A:%s" % (x["q"][:80], x["a"][:120]) for x in qa[:8]),
                _profile_md() or "（无）"))
     raw = _ai(body, system=_EXP_SYS, max_tokens=1800, skill="no-placeholder-plan")
-    data = _parse_json(raw)
+    try:
+        data = _parse_json(raw)
+    except ValueError:
+        raw = _ai(body + "\n\n注意：只输出一个合法 STRICT JSON 对象，不要任何解释文字。",
+                  system=_EXP_SYS, max_tokens=1800, skill="no-placeholder-plan")
+        data = _parse_json(raw)
     cache["exp_plan"] = data
     return {"status": "ok", "note": "实验方案已生成（%d 基线 / %d 消融 / 种子 %s）"
             % (len(data.get("baselines") or []), len(data.get("ablations") or []),
@@ -1353,6 +1493,8 @@ def run(by, opts=None):
     cache.setdefault("topic", new_topic or "")
     if new_topic:
         cache["topic"] = new_topic
+    if opts.get("direction"):
+        cache["direction"] = str(opts["direction"]).strip()[:1500]
     results = {}
     try:
         _planned = only or [x for x in _STAGE_ORDER
@@ -1386,10 +1528,10 @@ def run(by, opts=None):
             continue
         if not force and (stages.get(sid) or {}).get("status") == "ok":
             continue
-        # 依赖守门
+        # 依赖守门：问询 ok（通过）或 warn（降级继续）均放行；blocked/fail/todo 才阻断
         if sid in ("exp_plan", "exp_script", "exp_run", "exp_analyze", "assets", "paper_gen",
                    "dedup", "final", "deposit") \
-                and (stages.get("socratic") or {}).get("status") != "ok":
+                and (stages.get("socratic") or {}).get("status") not in ("ok", "warn"):
             results[sid] = stages[sid] = {"status": "blocked", "ts": _now(),
                                           "error": "苏格拉底问询未完成，后续环节不启动"}
             continue
@@ -1471,4 +1613,14 @@ def report_md(st):
     if st.get("outputs"):
         lines.append("")
         lines.append("**产物**：" + "、".join(sorted(st["outputs"].keys())))
+    # 实验设计摘要（让读者看懂实验怎么做，v1.11.0）
+    try:
+        exp = st.get("experiment") or {}
+        pm = _exp_plan_md(exp.get("plan") or {}, exp.get("results") or {})
+        if pm:
+            lines.append("")
+            lines.append("## 实验设计摘要")
+            lines.append(pm)
+    except Exception:
+        pass
     return "\n".join(lines)

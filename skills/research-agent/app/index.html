@@ -780,7 +780,12 @@
 
 
     <!-- 实验复现 -->
-    <section data-pane="lab" class="hidden">
+    <section       data-pane="lab" class="hidden">
+      <div class="card">
+        <h3 style="margin-top:0">论文实验总览 <span style="font-weight:400;color:var(--muted);font-size:12px">（「论文创作」自动跑的实验，与下方人工台账联动）</span></h3>
+        <p class="chat-hint">这里实时展示论文全流程里的实验设计、脚本、执行与真实结果；点「导入台账」可一键登记到下方实验台账，供协作与复现。</p>
+        <div id="lab-pf-exp" style="margin-top:8px"></div>
+      </div>
       <div class="grid">
         <div class="card">
           <h3 style="margin-top:0">登记实验</h3>
@@ -1402,6 +1407,12 @@
             <div id="pf-stages"></div>
             <div id="pf-report" class="md" style="margin-top:10px"></div>
             <div class="out hidden" id="pl-out" style="margin-top:10px"><div class="md" id="pl-md"></div></div>
+          </div>
+
+          <div class="card">
+            <h4 class="sec-title">实验设计 <span style="font-weight:400;color:var(--muted);font-size:12px">（看懂实验是怎么设计、怎么做的）</span></h4>
+            <p class="sec-sub">实验全链路透明化：为什么这样设计 → 数据怎么生成 → 模型/基线/消融怎么定 → 脚本每一步做什么 → 结果怎么得到。数字全部来自实跑，不做虚构。</p>
+            <div id="pf-exp" style="margin-top:8px"></div>
           </div>
         </div>
       </div>

@@ -223,12 +223,16 @@ def _run_search(by, opts, cache):
 
 
 def _trim(r):
-    """裁剪记录，便于落盘与后续环节使用。"""
+    """裁剪记录，便于落盘与后续环节使用。link 优先取 link/url，退而取 doi 拼成可点开链接。"""
+    link = (r.get("link") or r.get("url") or "").strip()
+    doi = (r.get("doi") or "").strip()
+    if not link and doi:
+        link = doi if doi.lower().startswith(("http", "doi")) else "https://doi.org/" + doi.lstrip("doi:").lstrip(":")
     return {"title": r.get("title") or "", "year": r.get("year") or "",
             "venue": r.get("venue") or "", "source": r.get("source") or "",
             "citations": r.get("citations") or 0,
             "abstract": (r.get("abstract") or "")[:1500],
-            "link": r.get("link") or ""}
+            "link": link, "doi": doi}
 
 
 def _run_collect(by, opts, cache):
@@ -649,6 +653,9 @@ def run(by, opts=None):
             try:
                 import paperflow as _pf
                 pf_opts = {"topic": topic, "force": force}
+                # 把方向描述传给论文侧，供苏格拉底问询补足上下文（直定题目时尤其关键）
+                if opts.get("resume_text"):
+                    pf_opts["direction"] = str(opts["resume_text"]).strip()[:1500]
                 if not given_topic and isinstance(t, dict) and (t.get("qa") or []):
                     # 沿用选题阶段的逐条问询，避免对同一题目重复问询
                     pf_opts["inherit_qa"] = t.get("qa") or []
