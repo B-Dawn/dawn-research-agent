@@ -433,7 +433,13 @@ def _t_ask(by, args, ctx):
     q = (args.get("question") or "").strip()
     if not q:
         return {"ok": False, "summary": "问题为空", "error": "请给出问题"}
-    sysp = "你是严谨的科研助手（中文）。只依据给定信息与常识回答，不编造文献与数据；不确定处标注【需核实】。"
+    sysp = ("你是严谨的科研助手（中文）。只依据给定信息与常识回答，不编造文献与数据；"
+            "不确定处标注【需核实】。")
+    try:
+        import builtin
+        sysp = builtin.prefix("evidence-first") + "\n\n" + builtin.prefix("verify-before-claim") + "\n\n" + sysp
+    except Exception:
+        pass
     extra = _context_block(by, ctx)
     if extra:
         sysp += "\n\n可参考的用户信息：\n" + extra
@@ -659,6 +665,11 @@ def plan_llm(goal, by):
                                           json.dumps(t["params"], ensure_ascii=False))
                      for t in TOOLS if t["name"] != "finish")
     sysp = _PLAN_SYS + "\n\n可用工具：\n" + cats
+    try:
+        import builtin
+        sysp = builtin.prefix("no-placeholder-plan") + "\n\n" + sysp
+    except Exception:
+        pass
     hist = history(by, 4)
     if hist:
         sysp += "\n\n用户最近的诉求（供理解上下文）：\n" + "\n".join("- %s" % h.get("goal", "") for h in hist)
@@ -691,8 +702,13 @@ def reflect(goal, trace, answer, by):
     obs = "\n".join("- [%s] %s → %s" % (t.get("tool"), json.dumps(t.get("args") or {}, ensure_ascii=False)[:80],
                                         (t.get("observation") or "")[:120]) for t in trace[-6:])
     body = ("用户目标：%s\n\n已执行步骤：\n%s\n\n当前答复（截断）：\n%s" % (goal, obs or "（无）", (answer or "")[:1500]))
-    raw = model.quick_ask(body, system=_REFLECT_SYS + "\n\n可用工具名：" + cats,
-                          max_tokens=700, temperature=0.2)
+    _sysp = _REFLECT_SYS + "\n\n可用工具名：" + cats
+    try:
+        import builtin
+        _sysp = builtin.prefix("verify-before-claim") + "\n\n" + _sysp
+    except Exception:
+        pass
+    raw = model.quick_ask(body, system=_sysp, max_tokens=700, temperature=0.2)
     data = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
     nxt = []
     for s in (data.get("next") or [])[:2]:

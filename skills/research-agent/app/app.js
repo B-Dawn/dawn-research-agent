@@ -217,6 +217,7 @@ const TITLES = {
   write: ["写作综述", "AI 写作助手（大纲/初稿/润色/投稿信/审稿回复）+ 文献综述工作台 + 草稿库；不编造文献与数据。"],
   mypaper: ["我的论文", "个人论文台账（仅本人可见）+ 合作对接：向其他注册用户发起合作邀请，接受后互为合作者。"],
   memory: ["长期记忆", "记下你的知识/经验/约定，只属于当前账户；智能对话的 AI 问答会自动带上这些记忆。"],
+  builtin: ["内置技能", "内置思考方向（不可关闭）：每个环节的铁律、必做清单、红线与常见借口反驳；并可对当前论文跑确定性门禁体检。"],
   modelapi: ["模型与API", "配置 AI 模型（默认腾讯混元，免费额度）与 API 信息识别；AI 问答 / AI 诊断 / 方向推荐 均依赖此配置。"],
   settings: ["设置", "个人信息、技能中心与账户管理；登录/注册入口在左侧栏底部。"],
 };
@@ -238,6 +239,7 @@ function switchTab(tab) {
   if (tab === "memory") { loadMems(); }
   if (tab === "mypaper") { loadMyPapers(); loadDpPapers(); }
   if (tab === "thesis") { bootGuide(); plLoadState(); pfBoot(); }
+  if (tab === "builtin") { bootBuiltin(); }
   if (tab === "workbench") { bootWorkbench(); }
   if (tab === "bpm") { bpmBoot(); }
   if (tab === "chat") { refreshChatSelectors(); refreshChatModelBadge(); }
@@ -3048,6 +3050,50 @@ const pfRun = async () => {
   const r = await post("paperflow", { action: "run", topic: topic });
   setStatus("pf-report", r && r.ok ? "已启动" : ((r && r.error) || "启动失败"), r && r.ok ? "ok" : "err");
 };
+
+
+// ================================================================
+// 内置技能（内置思考方向）
+// ================================================================
+let _biLoaded = false, _biBound = false;
+async function bootBuiltin() {
+  if (!_biBound && $("bi-gate")) { _biBound = true; $("bi-gate").addEventListener("click", biGate); }
+  if (_biLoaded) return;
+  const r = await post("builtin", { action: "state" });
+  if (!r || !r.ok) { if ($("bi-list")) $("bi-list").innerHTML = '<p class="chat-hint">加载失败</p>'; return; }
+  _biLoaded = true;
+  if ($("bi-meta")) $("bi-meta").innerHTML = renderMarkdown((r.meta_principles || []).map(x => "- " + x).join("\n"));
+  if ($("bi-list")) {
+    $("bi-list").innerHTML = "<h3 style='margin:12px 0 6px'>内置技能 " + (r.count || 0) + " 条</h3>" +
+      (r.skills || []).map(s =>
+        '<div class="card"><h3 style="margin-top:0">' + esc(s.name) +
+        ' <span style="font-weight:400;color:var(--muted);font-size:12px">' + esc(s.stage || "") + '</span></h3>' +
+        '<p style="font-size:12px;color:var(--muted);margin:0 0 8px">触发条件：' + esc(s.description || "") + '</p>' +
+        '<p style="margin:0 0 8px"><b>铁律：</b>' + esc(s.iron_law || "") + '</p>' +
+        '<div class="md"><b>必做：</b><ul>' + (s.steps || []).map(x => "<li>" + esc(x) + "</li>").join("") + '</ul>' +
+        '<b>红线（出现即判不合格）：</b><ul>' + (s.red_flags || []).map(x => "<li>" + esc(x) + "</li>").join("") + '</ul>' +
+        '<b>常见借口与反驳：</b><ul>' + (s.rationalizations || []).map(p => "「" + esc(p[0]) + "」→ " + esc(p[1])).map(x => "<li>" + x + "</li>").join("") + '</ul></div></div>'
+      ).join("");
+  }
+}
+async function biGate() {
+  setStatus("bi-status", "门禁体检中（占位符 / 数字溯源 / 正文污染，纯确定性检查）…");
+  const r = await post("builtin", { action: "gate" });
+  if (!r || !r.ok) { setStatus("bi-status", (r && r.error) || "体检失败", "err"); return; }
+  const g = r.gate || {};
+  const line = (t, o) => "### " + t + " " + (o.ok ? "✅ 通过" : "⚠️ 待处理") + "\n\n" + (o.note || "") +
+    (o.hits && o.hits.length ? "\n\n命中：`" + o.hits.join("、") + "`" : "") +
+    (o.unsourced && o.unsourced.length ? "\n\n无来源数字：`" + o.unsourced.join("、") + "`" : "") +
+    (o.dup_titles && o.dup_titles.length ? "\n\n重复标题：" + o.dup_titles.join("、") : "");
+  if ($("bi-gate-out")) {
+    $("bi-gate-out").innerHTML = renderMarkdown([
+      line("正文卫生 artifact-hygiene", g.hygiene || {}),
+      line("数字溯源 evidence-first", g.numbers || {}),
+      line("占位符 no-placeholder-plan", g.plan || {})].join("\n\n"));
+  }
+  const okAll = (g.hygiene || {}).ok && (g.numbers || {}).ok && (g.plan || {}).ok;
+  setStatus("bi-status", okAll ? "全部通过" : "有项目待处理（详见下方）", okAll ? "ok" : "warn");
+}
 
 
 // ================================================================

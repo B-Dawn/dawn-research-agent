@@ -31,6 +31,7 @@ if _SCRIPTS not in sys.path:
 import model_bridge as model
 import workbench as wb
 import bpm
+import builtin
 import team_store as store
 
 from lib import sources
@@ -369,7 +370,7 @@ def _run_socratic(by, opts, cache):
             % (direction,
                ("个人研究画像：" + _prof_md) if _prof_md else "",
                evidence[:5000])).strip()
-    r = wb.skill_run("socratic_idea", body)
+    r = wb.skill_run("socratic_idea", builtin.prefix("topic-inquiry") + "\n\n" + body)
     if not r.get("ok"):
         return {"status": "fail", "error": r.get("error") or "问询生成失败"}
     cache["socratic_md"] = r.get("reply") or ""
@@ -419,7 +420,8 @@ def _run_topic(by, opts, cache):
                ("个人研究画像（优先贴合其中的技术积累）：" + prof_md) if prof_md else "",
                (cache.get("digest_summary") or cache.get("digest_md") or "")[:6000], soc[:6000]))
     try:
-        raw = model.quick_ask(body, system=_TOPIC_SYS, max_tokens=2000, temperature=0.3,
+        raw = model.quick_ask(body, system=builtin.prefix("topic-inquiry") + "\n\n" + _TOPIC_SYS,
+                              max_tokens=2000, temperature=0.3,
                               timeout=300)  # 题目 JSON 较长，glm 等模型生成慢，放宽超时
         data = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
     except Exception as e:

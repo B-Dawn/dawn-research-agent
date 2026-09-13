@@ -326,6 +326,7 @@
           <button data-tab="profile">科研画像</button>
           <button data-tab="recommend">方向推荐</button>
           <button data-tab="memory">长期记忆</button>
+          <button data-tab="builtin">内置技能</button>
           <button data-tab="modelapi">🔧 模型与API</button>
           <button data-tab="settings">设置</button>
         </div>
@@ -1337,6 +1338,21 @@
           <div class="md" id="dg-md"></div>
         </div>
       </div>
+    </section>
+
+    <!-- 内置技能（内置思考方向） -->
+    <section data-pane="builtin" class="hidden">
+      <div class="card">
+        <h3 style="margin-top:0">内置思考方向 <span style="font-weight:400;color:var(--muted);font-size:12px">（内置技能 · 不可关闭：每个 AI 环节自动前置对应技能；产物另由确定性门禁校验，不看模型脸色）</span></h3>
+        <p class="chat-hint">方法论来源：<b>superpowers</b> 智能体技能框架（obra/superpowers），按研究/论文场景改写。三条落地机制：<b>注入</b>（各环节 system prompt 强制前置）→ <b>校验</b>（占位符 / 数字溯源 / 正文污染，确定性扫描）→ <b>展示</b>（本页只读可见）。</p>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+          <button class="run" id="bi-gate">对当前论文跑一次门禁体检</button>
+          <span class="status" id="bi-status"></span>
+        </div>
+        <div id="bi-gate-out" class="md" style="margin-top:10px"></div>
+      </div>
+      <div class="card"><h3 style="margin-top:0">元原则</h3><div class="md" id="bi-meta"></div></div>
+      <div id="bi-list"></div>
     </section>
 
     <!-- 长期记忆 -->

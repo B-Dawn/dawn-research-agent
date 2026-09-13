@@ -22,6 +22,7 @@ import time
 
 import model_bridge as model
 import workbench as wb
+import builtin
 import team_store as store
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -100,7 +101,10 @@ def state(by):
     u = _u(by)
     return {"stages": u.get("stages") or {}, "topic": u.get("topic") or "",
             "round": u.get("round") or 0, "scores": u.get("scores") or [],
-            "outputs": u.get("outputs") or {}, "done": u.get("done") or False}
+            "outputs": u.get("outputs") or {}, "done": u.get("done") or False,
+            "gate": (u.get("cache") or {}).get("gate_report") or {},
+            "dedup": (u.get("cache") or {}).get("dedup_report") or {},
+            "mypaper_id": (u.get("cache") or {}).get("mypaper_id") or ""}
 
 
 def reset(by):
@@ -140,7 +144,10 @@ def _parse_json(raw):
         return json.loads(fixed)
 
 
-def _ai(question, system=None, max_tokens=3000, temperature=0.3):
+def _ai(question, system=None, max_tokens=3000, temperature=0.3, skill=None):
+    """所有 AI 调用统一入口：skill=内置技能 id 时，内置思考方向强制前置（不可关闭）。"""
+    if skill:
+        system = builtin.prefix(skill) + "\n\n" + (system or "")
     return model.quick_ask(question, system=system, max_tokens=max_tokens,
                            temperature=temperature, timeout=300)
 
@@ -186,7 +193,7 @@ def _run_socratic(by, opts, cache):
     if not topic:
         return {"status": "fail", "error": "缺少论文题目"}
     body = "论文题目：%s\n\n个人研究画像：\n%s" % (topic, _profile_md() or "（无）")
-    raw = _ai(body, system=_SOC_SYS, max_tokens=4000)
+    raw = _ai(body, system=_SOC_SYS, max_tokens=4000, skill="topic-inquiry")
     data = _parse_json(raw)
     qa = [{"q": str(x.get("q", "")), "a": str(x.get("a", ""))}
           for x in (data.get("qa") or []) if isinstance(x, dict)]
@@ -236,7 +243,7 @@ def _run_exp_plan(by, opts, cache):
     body = ("题目：%s\n\n问询关键结论：\n%s\n\n画像：\n%s"
             % (topic, "\n".join("Q:%s A:%s" % (x["q"][:80], x["a"][:120]) for x in qa[:8]),
                _profile_md() or "（无）"))
-    raw = _ai(body, system=_EXP_SYS, max_tokens=1800)
+    raw = _ai(body, system=_EXP_SYS, max_tokens=1800, skill="no-placeholder-plan")
     data = _parse_json(raw)
     cache["exp_plan"] = data
     return {"status": "ok", "note": "实验方案已生成（%d 基线 / %d 消融 / 种子 %s）"
@@ -618,7 +625,7 @@ def _run_exp_script(by, opts, cache):
             % (topic, json.dumps(plan, ensure_ascii=False)[:1800], results_path))
     source = None
     try:
-        raw = _ai(body, system=_SCRIPT_SYS, max_tokens=4000, temperature=0.2)
+        raw = _ai(body, system=_SCRIPT_SYS, max_tokens=4000, temperature=0.2, skill="no-placeholder-plan")
         code = raw.strip()
         if code.startswith("```"):
             code = re.sub(r"^```[a-z]*\n?", "", code).rstrip("`").strip()
@@ -633,7 +640,8 @@ def _run_exp_script(by, opts, cache):
         # 一次修复机会：把报错喂回 AI
         try:
             fix = _ai("以下脚本有语法错误，请修复后只输出完整代码：\n错误：%s\n脚本：%s"
-                      % (chk.stderr[:600], source[:7000]), system=_SCRIPT_SYS, max_tokens=4000)
+                      % (chk.stderr[:600], source[:7000]), system=_SCRIPT_SYS, max_tokens=4000,
+                      skill="root-cause-first")
             code = re.sub(r"^```[a-z]*\n?", "", fix.strip()).rstrip("`").strip()
             sp = _write_out("exp_uav_ids.py", code)
             chk = subprocess.run([_VENV_PY, "-m", "py_compile", sp], capture_output=True, text=True, timeout=60)
@@ -673,7 +681,7 @@ def _run_exp_run(by, opts, cache):
             try:
                 fix = _ai("脚本运行报错，请修复后只输出完整代码：\n%s\n当前脚本：\n%s"
                           % ((r.stderr or "")[:800], open(sp, encoding="utf-8").read()[:7000]),
-                          system=_SCRIPT_SYS, max_tokens=4000)
+                          system=_SCRIPT_SYS, max_tokens=4000, skill="root-cause-first")
                 code = re.sub(r"^```[a-z]*\n?", "", fix.strip()).rstrip("`").strip()
                 sp2 = _write_out("exp_uav_ids.py", code)
                 r2 = subprocess.run([_VENV_PY, sp2, results_path], capture_output=True, text=True,
@@ -747,7 +755,7 @@ def _run_exp_analyze(by, opts, cache):
             % (cache.get("refined_topic") or "", json.dumps(plan, ensure_ascii=False)[:1200],
                json.dumps(res.get("aggregate") or res, ensure_ascii=False)[:2500],
                baselines, ablations, comps))
-    reply = _ai(body, system="你是论文实验分析撰写者，只依据真实数据，输出 Markdown。",
+    reply = _ai(body, system="你是论文实验分析撰写者，只依据真实数据，输出 Markdown。", skill="evidence-first",
                 max_tokens=1500)
     cache["analysis_md"] = reply
     return {"status": "ok", "note": "结果分析完成（%d 字）" % len(reply), "detail": reply[:600]}
@@ -797,7 +805,7 @@ def _run_paper_gen(by, opts, cache):
         try:
             reply = _ai("%s\n\n请撰写论文章节：%s\n要求：学术中文、具体、与实验实现一致、"
                         "不编造数据与文献（文献用占位并注明）。输出 Markdown。"
-                        % (ctx, ask), system="你是计算机领域论文写手（中文）。",
+                        % (ctx, ask), system="你是计算机领域论文写手（中文）。", skill="evidence-first",
                         max_tokens=3000)
             parts.append("## %s\n\n%s" % (_sec_name(key), reply))
             ok_n += 1
@@ -809,9 +817,18 @@ def _run_paper_gen(by, opts, cache):
     md = "# %s\n\n%s" % (topic, "\n\n".join(parts))
     cache["paper_md"] = md
     p = _write_out("paper_draft.md", md)
-    return {"status": "ok", "note": "初稿完成：%d/%d 节，%d 字 → %s"
-            % (ok_n, len(_paper_sections(topic, plan)), len(md), os.path.basename(p)),
-            "detail": md[:600]}
+    # 内置门禁：初稿即检查（占位/污染/数字溯源），问题在报告里显式暴露
+    gate = builtin.gate_report(md, res)
+    cache["gate_report"] = gate
+    flags = []
+    if not gate["hygiene"]["ok"]:
+        flags.append("正文污染：" + gate["hygiene"]["note"])
+    if not gate["numbers"]["ok"]:
+        flags.append("数字溯源：" + gate["numbers"]["note"])
+    return {"status": "ok", "note": "初稿完成：%d/%d 节，%d 字 → %s%s"
+            % (ok_n, len(_paper_sections(topic, plan)), len(md), os.path.basename(p),
+               ("｜" + "；".join(flags)) if flags else ""),
+            "detail": md[:600], "gate": gate}
 
 
 def _sec_name(key):
@@ -850,7 +867,7 @@ def _run_review(by, opts, cache):
                         "给出：总评分(1-10，6 为勉强可接收线)、优点1-2条、问题3-5条（按严重度排序，"
                         "具体到章节与可操作的修改动作）、以及「必须修改」清单。"
                         % (md[:14000], name, persona),
-                        system="你是期刊/会议盲审专家，直接给评审意见，输出 Markdown。",
+                        system="你是期刊/会议盲审专家，直接给评审意见，输出 Markdown。", skill="adversarial-review",
                         max_tokens=1500)
             m = re.search(r"(?:总评分|评分)[^\d]{0,6}(\d+(?:\.\d+)?)", reply)
             score = float(m.group(1)) if m else 5.0
@@ -933,7 +950,8 @@ def _run_revise(by, opts, cache):
                       "请仅输出**该章节修改后的完整 Markdown**（保持原有标题层级；"
                       "实验数字只能沿用原文真实数字；不得删减小节；文献占位符保留）。"
                       % (body[:6500], comments[:4000]),
-                      system="你是论文修改专家。只输出章节正文，不要解释。", max_tokens=2200, temperature=0.3)
+                      system="你是论文修改专家。只输出章节正文，不要解释。", max_tokens=2200, temperature=0.3,
+                      skill="adversarial-review")
             out = out.strip()
             # 防截断：改写结果明显变短（<60%）时保留原文
             if len(out) >= 0.6 * len(body):
@@ -1042,6 +1060,10 @@ def _run_final(by, opts, cache):
     md = cache.get("paper_md") or ""
     if not md:
         return {"status": "fail", "error": "没有终稿可导出"}
+    # —— 内置门禁（artifact-hygiene）：交付前确定性清理正文污染 ——
+    md, hyg_stat = builtin.sanitize_md(md)
+    cache["paper_md"] = md
+    cache["sanitize_stat"] = hyg_stat
     p_md = _write_out("paper_final.md", md)
     # 简易 Markdown → DOCX（python-docx，段落级转换，够盲审终稿用）
     docx_path = ""
@@ -1051,12 +1073,21 @@ def _run_final(by, opts, cache):
     except Exception as e:
         docx_path = ""
         cache["docx_error"] = str(e)[:200]
+    # —— 内置门禁：卫生 + 数字溯源（写进报告，供「我的论文」与工作台查看）——
+    gate = builtin.gate_report(md, cache.get("results") or {})
+    cache["gate_report"] = gate
+    _write_out("gate_report.json", json.dumps(gate, ensure_ascii=False, indent=1))
     cache["final_outputs"] = {"md": p_md, "docx": docx_path}
-    # 把产物路径写给用户态
-    return {"status": "ok", "note": "终稿已导出：%s%s"
-            % (os.path.basename(p_md), (" + " + os.path.basename(docx_path)) if docx_path else ""),
-            "detail": "字数：%d；评审轮次：%d"
-            % (len(md), len(cache.get("review_history") or []))}
+    hyg, num = gate["hygiene"], gate["numbers"]
+    note = "终稿已导出：%s%s｜卫生：%s｜数字溯源：%s" % (
+        os.path.basename(p_md), (" + " + os.path.basename(docx_path)) if docx_path else "",
+        hyg["note"], num["note"])
+    return {"status": "ok", "note": note,
+            "detail": "字数：%d；评审轮次：%d；清理：去栅栏 %d / 去回显 %d / 合并重复标题 %d"
+            % (len(md), len(cache.get("review_history") or []),
+               hyg_stat.get("removed_fences", 0), hyg_stat.get("removed_echoes", 0),
+               hyg_stat.get("dedup_titles", 0)),
+            "gate": gate}
 
 
 # ================================================================ ⑨ 查重与改写
@@ -1139,7 +1170,7 @@ def _run_dedup(by, opts, cache):
                 out = _ai("以下段落在查重中与已有文献重合度 %.0f%%，请改写：保留全部数字、术语与原意，"
                           "改变句式与表达顺序，输出改写后的段落正文（Markdown，不要解释）：\n\n%s"
                           % (ratio * 100, p[:2400]),
-                          system="你是学术改写专家（中文），只输出改写后的段落。",
+                          system="你是学术改写专家（中文），只输出改写后的段落。", skill="evidence-first",
                           max_tokens=1600, temperature=0.4)
                 out = out.strip()
                 if len(out) >= 0.5 * len(p) and out not in new_md:

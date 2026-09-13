@@ -45,6 +45,7 @@ import workbench as wb  # noqa: E402
 import bpm  # noqa: E402  流程引擎（JeecgBoot/Flowable 风格 BPM）
 import pipeline  # noqa: E402  全流程编排（①定方向→②调研→③创新点/可行性→④苏格拉底定题→⑤人工审核）
 import paperflow  # noqa: E402  论文全流程（问询→实验训练→论文→盲审→修改→终稿）
+import builtin  # noqa: E402  内置思考方向（内置技能 + 确定性门禁）
 import agent  # noqa: E402  智能体内核（规划→工具调用→观察→反思，ReAct/Plan-Execute/Reflection）
 
 # 服务端内存：保存最近一次检索结果，供「对比矩阵」直接使用
@@ -55,7 +56,7 @@ ADMIN_ONLY_APIS = ("model_set", "model_profiles")
 
 STATIC_DIR = HERE
 INDEX_FILE = os.path.join(STATIC_DIR, "index.html")
-APP_VERSION = "1.6.0"  # 版本号唯一来源：改这里，页面（标题/登录页/侧栏）自动同步
+APP_VERSION = "1.7.0"  # 版本号唯一来源：改这里，页面（标题/登录页/侧栏）自动同步
 APPJS_FILE = os.path.join(STATIC_DIR, "app.js")
 
 
@@ -1561,6 +1562,33 @@ def api_collab(params):
     return {"ok": False, "error": "未知操作 %s" % action}
 
 
+def api_builtin(params):
+    """内置思考方向（Built-in Skills）：只读展示 + 对当前产物跑确定性门禁。"""
+    action = params.get("action") or "state"
+    by = _who(params)
+    if action == "state":
+        st = builtin.state()
+        st["gates"] = ["artifact-hygiene", "evidence-first", "no-placeholder-plan"]
+        return st
+    if action == "gate":
+        # 对当前终稿/初稿做一次门禁体检（不依赖 AI）
+        pf = paperflow.state(by)
+        md_path = (pf.get("outputs") or {}).get("paper_final.md") or \
+            (pf.get("outputs") or {}).get("paper_draft.md") or ""
+        md = ""
+        for p in (md_path, os.path.join(paperflow._OUT_DIR, "paper_final.md"),
+                  os.path.join(paperflow._OUT_DIR, "paper_draft.md")):
+            if p and os.path.isfile(p):
+                with open(p, encoding="utf-8") as f:
+                    md = f.read()
+                break
+        res = (paperflow._u(by).get("cache") or {}).get("results") or {}
+        if not md:
+            return {"ok": False, "error": "还没有可体检的论文正文（先跑全流程生成初稿或终稿）"}
+        return {"ok": True, "gate": builtin.gate_report(md, res)}
+    return {"ok": False, "error": "未知操作 %s" % action}
+
+
 def api_guide(params):
     """论文引导：按用户保存每步完成时间。steps 形如 {"s1": "2026-09-07 00:20", ...}"""
     by = _who(params)
@@ -2196,6 +2224,7 @@ API_MAP = {
     "mypaper": api_mypaper,
     "collab": api_collab,
     "guide": api_guide,
+    "builtin": api_builtin,
     "digest": api_digest,
     "algo": api_algo,
     "autopaper": api_autopaper,
