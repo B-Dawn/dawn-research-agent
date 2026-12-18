@@ -60,7 +60,7 @@ ADMIN_ONLY_APIS = ("model_set", "model_profiles")
 
 STATIC_DIR = HERE
 INDEX_FILE = os.path.join(STATIC_DIR, "index.html")
-APP_VERSION = "1.15.7"  # 版本号唯一来源：改这里，页面（标题/登录页/侧栏）自动同步
+APP_VERSION = "1.15.9"  # 版本号唯一来源：改这里，页面（标题/登录页/侧栏）自动同步
 APPJS_FILE = os.path.join(STATIC_DIR, "app.js")
 
 
@@ -2923,14 +2923,18 @@ class Handler(BaseHTTPRequestHandler):
             _json_response(self, {"ok": False, "error": "未知接口: %s" % name}, 404)
             return
         params = _read_json_body(self)
-        # 解析身份：Authorization: Bearer <token>；云沙箱等反向代理可能剥离
-        # Authorization 头，故兼容 URL query 的 token 与 body 的 token（先头后兜底）
-        token = (self.headers.get("Authorization") or "").replace("Bearer", "").strip()
+        # 解析身份 token：显式优先（body → URL query），最后才是 Authorization 头。
+        # 云沙箱网关会给每个请求注入自己的 Authorization: Bearer sit_…（网关会话
+        # ID，不是应用 token），所以应用 token 的可靠来源是前端随请求携带的
+        # query/body token；本地直连时两者值相同，顺序无感。
+        token = ""
+        if isinstance(params, dict):
+            token = (params.get("token") or "").strip()
         if not token and "?" in self.path:
             q = urllib.parse.parse_qs(self.path.split("?", 1)[1])
             token = (q.get("token") or [""])[0]
         if not token:
-            token = (params.get("token") or "").strip() if isinstance(params, dict) else ""
+            token = (self.headers.get("Authorization") or "").replace("Bearer", "").strip()
         params["_user"] = auth.user_by_token(token)
         params["_token"] = token
         # 权限门禁：除认证接口(auth)外，全部要求登录；模型配置仅限管理员
@@ -2956,19 +2960,24 @@ class Handler(BaseHTTPRequestHandler):
 
 def _kill_stale_instances():
     """云沙箱部署保险：杀掉所有残留的旧 web_app.py 进程，避免新进程 bind
-    失败后部署器探测到旧进程而误报成功。本地 Windows 无 ps，静默跳过。"""
+    失败后部署器探测到旧进程而误报成功。遍历 /proc（Linux 容器可靠）；
+    本地 Windows 无 /proc，静默跳过。"""
+    if not os.path.isdir("/proc"):
+        return
     try:
-        import subprocess as _sp
         me, parent = os.getpid(), os.getppid()
-        out = _sp.run(["ps", "-eo", "pid,args"], capture_output=True, text=True).stdout
-        for line in out.splitlines():
-            if "web_app.py" not in line or "python" not in line:
+        for name in os.listdir("/proc"):
+            if not name.isdigit():
+                continue
+            pid = int(name)
+            if pid in (me, parent):
                 continue
             try:
-                pid = int(line.strip().split(None, 1)[0])
-            except (ValueError, IndexError):
+                with open("/proc/%s/cmdline" % name, "rb") as f:
+                    cmd = f.read().decode("utf-8", "ignore")
+            except Exception:
                 continue
-            if pid not in (me, parent):
+            if "web_app.py" in cmd and "python" in cmd:
                 try:
                     os.kill(pid, 9)
                     print("已清理残留实例：PID %d" % pid)
