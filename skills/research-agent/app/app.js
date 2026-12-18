@@ -229,7 +229,7 @@ function switchTab(tab) {
   $("tabSub").textContent = TITLES[tab][1];
   if (tab === "team") { loadMembers(); refreshTasks(); refreshPapers(); fillPartnerSelects(); }
   if (tab === "collab") { loadDir(); loadInvites(); }
-  if (tab === "lab") { refreshExps(); refreshReps(); fillPartnerSelects(); loadLabPfExp(); }
+  if (tab === "lab") { refreshExps(); refreshReps(); fillPartnerSelects(); loadLabPfExp(true); }
   if (tab === "algo") { loadTpPapers(); listMine(); }
   if (tab === "profile") { fillProfileExtra(); loadDirection(); }
   if (tab === "modelapi") { refreshModelStatus(); }
@@ -237,8 +237,9 @@ function switchTab(tab) {
   if (tab === "format") { loadFtPapers(); loadFtTemplate(); }
   if (tab === "memory") { loadMems(); }
   if (tab === "mypaper") { loadMyPapers(); loadDpPapers(); }
-  if (tab === "thesis") { bootGuide(); plLoadState(); pfBoot(); }
+  if (tab === "thesis") { bootTasks().then(() => { bootGuide(); plLoadState(); pfSaveSync(); }); pfBoot(); pfGateBind(); }
   if (tab === "workbench") { bootWorkbench(); }
+  if (tab === "digest" || tab === "search") { bootTasks(); }
   if (tab === "bpm") { bpmBoot(); }
   if (tab === "chat") { refreshChatSelectors(); refreshChatModelBadge(); }
   if (tab === "reflib") { loadFolders(); }
@@ -679,6 +680,7 @@ async function loadMyPapers() {
   if (r.ok) {
     _mpCache = r.papers || [];
     renderMyPapers();
+    renderSrPaperOptions();
     const PP_ST = { draft: "草稿", writing: "撰写中", doing: "进行中", review: "评审中", done: "完成" };
     const sh = r.shared || [];
     $("mp-shared").innerHTML = !sh.length
@@ -697,18 +699,47 @@ $("mp-shared").addEventListener("click", (ev) => {
   switchTab("team");
   setTimeout(() => { $("pp-sel").value = b.dataset.pid; loadPaper(); }, 300);
 });
+// 「我的论文」的保留状态列：删除倒计时 / 已下载长期保留 / 产物已清除；
+// 还有可下载产物时挂一个「下载成果包」按钮（下载即转长期保留，后端 mark_downloaded）。
+function mpRetCell(p) {
+  const ri = p.retention_info || {};
+  const tid = (p.task_id || "").trim();
+  const dlUrl = "/download/artifacts/?task_id=" + encodeURIComponent(tid) +
+    "&token=" + encodeURIComponent(getToken());
+  if (ri.cleared_at) return '<span style="color:var(--muted)">产物已清除</span>';
+  if (ri.keep) return '<span style="color:var(--ok,#0a8)">已下载 · 长期保留</span>';
+  if (ri.days_left != null) {
+    const dl = ri.days_left;
+    const col = dl <= 7 ? "var(--err,#c33)" : "var(--muted)";
+    return '<span style="color:' + col + '">' + esc(ri.label || "") + '</span>'
+      + (ri.has_files && tid ? '<div style="margin-top:4px"><a class="btn-mini" href="' + dlUrl + '" download>下载成果包</a></div>' : "");
+  }
+  if (ri.has_files && tid) return '<a class="btn-mini" href="' + dlUrl + '" download>下载成果包</a>';
+  return "—";
+}
 function renderMyPapers() {
   const box = $("mp-list");
   if (!_mpCache.length) { box.innerHTML = '<p class="chat-hint">还没有论文记录。填好上方表单点「添加论文」，或用「导入 Word 自动建档」。</p>'; return; }
-  box.innerHTML = '<table class="tbl"><tr><th>标题</th><th>类型</th><th>目标期刊</th><th>状态</th><th>截止</th><th>附件</th><th></th></tr>' +
-    _mpCache.map(p =>
-      '<tr><td title="' + esc(p.notes || "") + '">' + esc(p.title) + '</td><td>' + esc(p.ptype || "—") + '</td>' +
+  box.innerHTML = '<table class="tbl"><tr><th>标题</th><th>类型</th><th>目标期刊</th><th>状态</th>' +
+    '<th>跑完时间</th><th>盲审得分</th><th>投稿分析</th><th>截止</th><th>保留</th><th>附件</th><th></th></tr>' +
+    _mpCache.map(p => {
+      const tid = p.task_id || "";
+      const t = tid ? tkFind(tid) : null;
+      const titleCell = '<span title="' + esc((p.notes || "") + (tid ? " ｜ 任务：" + tid : "")) + '">' + esc(p.title) + '</span>'
+        + (t ? '<div style="font-size:11px;color:var(--muted);margin-top:2px">任务：' + esc((t.title || "").slice(0, 30)) + '（' + esc(t.status_label || "") + '）</div>' : "");
+      return '<tr><td>' + titleCell + '</td><td>' + esc(p.ptype || "—") + '</td>' +
       '<td>' + esc(p.target_journal || "—") + '</td>' +
       '<td><select class="btn-mini" data-ac="st" data-id="' + p.id + '">' +
       Object.keys(MP_ST_ZH).map(k => '<option value="' + k + '"' + (k === p.status ? " selected" : "") + '>' + MP_ST_ZH[k] + '</option>').join("") +
-      '</select></td><td>' + esc(p.deadline || "—") + '</td>' +
+      '</select></td>' +
+      '<td>' + esc(p.finished || "—") + '</td>' +
+      '<td>' + (p.score != null ? '<b>' + p.score + '</b>' : "—") + '</td>' +
+      '<td>' + (p.journal_analysis ? '<button class="btn-mini" data-ac="ja" data-id="' + p.id + '">查看</button>' : "—") + '</td>' +
+      '<td>' + esc(p.deadline || "—") + '</td>' +
+      '<td>' + mpRetCell(p) + '</td>' +
       '<td>' + (p.file_name ? '<a class="btn-mini" href="/download/mp/' + p.id + '?token=' + esc(getToken()) + '" download>下载 Word</a>' : "—") + '</td>' +
-      '<td><button class="btn-mini danger" data-ac="del" data-id="' + p.id + '">删除</button></td></tr>').join("") +
+      '<td><button class="btn-mini danger" data-ac="del" data-id="' + p.id + '">删除</button></td></tr>';
+    }).join("") +
     '</table>';
 }
 $("mp-list").addEventListener("change", async (ev) => {
@@ -720,11 +751,72 @@ $("mp-list").addEventListener("change", async (ev) => {
 });
 $("mp-list").addEventListener("click", async (ev) => {
   const b = ev.target.closest("button.btn-mini");
-  if (!b || b.dataset.ac !== "del") return;
+  if (!b) return;
+  if (b.dataset.ac === "ja") {
+    // 查看该论文已保存的投稿选中率分析
+    const p = _mpCache.find(x => x.id === b.dataset.id);
+    if (!p) return;
+    if ($("sr-paper")) $("sr-paper").value = p.id;
+    if ($("sr-journal")) $("sr-journal").value = p.target_journal || "";
+    showSavedJournalAnalysis(p);
+    return;
+  }
+  if (b.dataset.ac !== "del") return;
   const p = _mpCache.find(x => x.id === b.dataset.id);
   if (!p || !confirm("确认删除论文「" + p.title + "」？")) return;
   const r = await post("mypaper", { action: "remove", id: b.dataset.id });
-  if (r.ok) { _mpCache = r.papers; renderMyPapers(); flash("已删除"); }
+  if (r.ok) { _mpCache = r.papers; renderMyPapers(); renderSrPaperOptions(); flash("已删除"); }
+});
+
+// ---------------- AI 投稿选中率分析（我的论文 → 目标期刊录用概率） ----------------
+function renderSrPaperOptions() {
+  const el = $("sr-paper");
+  if (!el) return;
+  el.innerHTML = !_mpCache.length
+    ? '<option value="">（先在上方台账添加论文）</option>'
+    : _mpCache.map(p => '<option value="' + esc(p.id) + '" data-journal="' + esc(p.target_journal || "") + '">'
+        + esc((p.title || "").slice(0, 56))
+        + (p.score != null ? "（" + p.score + "分）" : "")
+        + (p.target_journal ? " → " + esc(p.target_journal) : "") + '</option>').join("");
+  srSyncJournal();
+}
+function srSyncJournal() {
+  const el = $("sr-paper");
+  if (!el || !$("sr-journal")) return;
+  const o = el.options[el.selectedIndex];
+  if (o && o.dataset.journal) $("sr-journal").value = o.dataset.journal;
+}
+function showSavedJournalAnalysis(p) {
+  const card = $("sr-saved-card");
+  if (!card) return;
+  if (!p.journal_analysis) { card.classList.add("hidden"); return; }
+  card.classList.remove("hidden");
+  if ($("sr-saved-meta")) $("sr-saved-meta").textContent =
+    "《" + (p.title || "").slice(0, 40) + "》 ｜ 目标："
+    + (p.target_journal || "—") + " ｜ 生成于 " + (p.journal_analysis_ts || "—");
+  if ($("sr-saved-md")) $("sr-saved-md").innerHTML = renderMarkdown(p.journal_analysis || "");
+}
+if ($("sr-paper")) $("sr-paper").addEventListener("change", () => {
+  srSyncJournal();
+  const p = _mpCache.find(x => x.id === ($("sr-paper").value || ""));
+  if (p) showSavedJournalAnalysis(p);
+});
+if ($("sr-run")) $("sr-run").addEventListener("click", async () => {
+  const pid = ($("sr-paper") || {}).value || "";
+  const journal = (($("sr-journal") || {}).value || "").trim();
+  if (!pid) { setStatus("sr-status", "请先在上方「我的论文」台账里添加论文", "err"); return; }
+  if (!journal) { setStatus("sr-status", "请填写目标期刊/会议", "err"); return; }
+  setStatus("sr-status", "AI 分析中（最长约 5 分钟，取决于模型）…");
+  const r = await post("submit_rate", { paper_id: pid, journal });
+  if (!r || !r.ok) { setStatus("sr-status", (r && r.error) || "分析失败", "err"); return; }
+  $("sr-out").classList.remove("hidden");
+  if ($("sr-md")) $("sr-md").innerHTML = renderMarkdown(r.reply || "");
+  setStatus("sr-status", r.prob ? "完成：选中率 " + r.prob + "（已保存到该论文条目）" : "完成（已保存到该论文条目）", "ok");
+  // 刷新台账，让「投稿分析」列与目标期刊同步
+  await loadMyPapers();
+  if ($("sr-paper")) $("sr-paper").value = pid;
+  const p2 = _mpCache.find(x => x.id === pid);
+  if (p2) showSavedJournalAnalysis(p2);
 });
 
 $("cb-refresh").addEventListener("click", () => { loadDir(); loadInvites(); });
@@ -879,13 +971,30 @@ const GD_STEPS = [
     how: "审稿意见逐条贴进「写作综述 → 审稿回复」生成回复框架；完成后在「我的论文」更新状态。",
     out: "修回稿 + 逐条回复" },
 ];
-let _gdSel = null, _gdDone = {};
-async function bootGuide() {
-  const r = await post("guide", { action: "load" });
-  if (r.ok) _gdDone = r.steps || {};
+let _gdSel = null, _gdDone = {}, _gdTask = "";
+// 向导进度按「论文任务」隔离：取当前正在查看的任务（论文创作页「本次任务」下拉优先）
+function gdTaskId() {
+  const v = (($("pl-task") || {}).value || "");
+  return v === "__new__" ? (tkCur() || "") : (v || tkCur() || "");
+}
+// 只刷新数据并重绘（流程推进时轮询用，不改动当前选中的步骤）
+async function refreshGuide(taskId) {
+  const tid = taskId === undefined ? gdTaskId() : (taskId || "");
+  const r = await post("guide", { action: "load", task_id: tid });
+  if (!r || !r.ok) return;
+  _gdDone = r.steps || {};
+  _gdTask = r.task_id || tid;
   renderGuide();
-  if (!_gdSel) selectStep(GD_STEPS.find(s => !_gdDone[s.id]) || GD_STEPS[0]);
-  else selectStep(GD_STEPS.find(s => s.id === _gdSel) || GD_STEPS[0]);
+}
+// 进入论文创作页 / 切换任务：刷新并把选中项落到「第一个未完成步骤」
+async function bootGuide(taskId) {
+  const tid = taskId === undefined ? gdTaskId() : (taskId || "");
+  const r = await post("guide", { action: "load", task_id: tid });
+  if (r && r.ok) { _gdDone = r.steps || {}; _gdTask = r.task_id || tid; }
+  renderGuide();
+  const first = GD_STEPS.find(s => !_gdDone[s.id]) || GD_STEPS[0];
+  const keep = GD_STEPS.find(s => s.id === _gdSel);
+  selectStep(taskId ? first : (keep || first));
 }
 function renderGuide() {
   const box = $("gd-flow");
@@ -894,10 +1003,13 @@ function renderGuide() {
     '" data-id="' + s.id + '"><span class="tick">' + (_gdDone[s.id] ? "✓" : "") + '</span>' + s.t + '</span>' +
     (i < GD_STEPS.length - 1 ? '<span class="g-arrow">→</span>' : "")).join("");
   const n = Object.keys(_gdDone).length;
-  $("gd-progress").textContent = "已完成 " + n + " / " + GD_STEPS.length +
-    (n === GD_STEPS.length ? "　全部完成，已进入写作流程" : "");
+  const next = GD_STEPS.find(s => !_gdDone[s.id]);
+  $("gd-progress").innerHTML = "已完成 " + n + " / " + GD_STEPS.length +
+    (next ? '　·　下一步：<b style="color:var(--text)">' + esc(next.t) + "</b>"
+          : '　·　<b style="color:var(--ok)">十步全部完成</b>');
   if ($("gd-bar")) $("gd-bar").style.width = Math.round(n / GD_STEPS.length * 100) + "%";
   box.querySelectorAll(".g-node").forEach(nd => nd.addEventListener("click", () => selectStep(GD_STEPS.find(s => s.id === nd.dataset.id))));
+
 }
 function selectStep(step) {
   if (!step) return;
@@ -919,18 +1031,100 @@ $("gd-done").addEventListener("click", async () => {
   if (!step) return;
   if (_gdDone[step.id]) delete _gdDone[step.id];
   else _gdDone[step.id] = new Date().toLocaleString("zh-CN", { hour12: false }).replace(/\//g, "-");
-  const r = await post("guide", { action: "save", steps: _gdDone });
+  const r = await post("guide", { action: "save", steps: _gdDone, task_id: gdTaskId() });
   if (!r.ok) { setStatus("gd-status", "进度保存失败：" + (r.error || ""), "err"); return; }
   const next = GD_STEPS.find(s => !_gdDone[s.id]);
   selectStep(next || step);
   setStatus("gd-status", _gdDone[step.id] ? "已标记完成，继续下一步！" : "已取消", "ok");
 });
 $("gd-reset").addEventListener("click", async () => {
-  if (!confirm("确认清空全部引导进度？")) return;
+  if (!confirm("确认清空**当前这篇论文**的引导进度？（其他论文的向导进度不受影响）")) return;
   _gdDone = {};
-  await post("guide", { action: "save", steps: {} });
+  await post("guide", { action: "save", steps: {}, task_id: gdTaskId() });
   selectStep(GD_STEPS[0]);
 });
+
+// ---------------- 论文任务档案（多论文隔离：每篇论文独立存档，互不覆盖） ----------------
+let _TK_LIST = [], _TK_CUR = "";
+function tkItems() { return _TK_LIST || []; }
+function tkCur() { return _TK_CUR || ""; }
+function tkFind(id) { return tkItems().filter(t => t.id === id)[0] || null; }
+// 任务下拉选项（论文创作页 / 记录查看 / 工作台共用同一份数据）
+function tkOptionsHTML(sel, withNew) {
+  const rows = tkItems();
+  let h = withNew ? '<option value="__new__"' + (sel === "__new__" ? " selected" : "") + '>＋ 新建论文任务（历史论文不受影响）</option>' : "";
+  if (!rows.length) return h + '<option value="">（暂无任务）</option>';
+  h += rows.map(t =>
+    '<option value="' + esc(t.id) + '"' + (t.id === sel ? " selected" : "") + '>' +
+    (t.current ? "★ " : "") + esc((t.title || "(未命名论文)").slice(0, 44)) +
+    '｜' + esc(t.status_label || "") + (t.score ? "｜" + t.score + "分" : "") + '</option>').join("");
+  return h;
+}
+async function loadTasks() {
+  const r = await post("task", { action: "list" });
+  if (!r || !r.ok) return _TK_LIST;
+  _TK_LIST = r.items || [];
+  _TK_CUR = r.current || "";
+  return _TK_LIST;
+}
+function tkSyncSelects(sel) {
+  const cur = sel || tkCur();
+  ["pl-task", "dg-record-task", "wb-record-task", "s-record-task"].forEach(id => {
+    const el = $(id);
+    if (!el) return;
+    // 只有论文创作页的「本次任务」提供「新建任务」选项；记录页只做历史切换
+    el.innerHTML = tkOptionsHTML(id === "pl-task" ? (el.value || cur) : cur, id === "pl-task");
+  });
+  tkRenderInfo();
+}
+// 论文创作页的「本次任务」信息条
+function tkRenderInfo() {
+  const el = $("pl-task-info");
+  if (!el) return;
+  const picked = ($("pl-task") || {}).value || "__new__";
+  if (picked === "__new__") {
+    el.innerHTML = '<span class="tk"><span class="lab">即将创建</span><b>新的论文任务</b>——'
+      + '与历史论文各自独立存档，实验/文献/初稿互不覆盖</span>';
+    return;
+  }
+  const t = tkFind(picked) || {};
+  el.innerHTML = '<span class="tk"><span class="lab">题目</span><b>' + esc((t.title || "（未命名）").slice(0, 60)) + '</b></span>'
+    + '<span class="tk"><span class="lab">类型</span>' + (t.input_type === "direction" ? "研究方向" : "完整题目") + '</span>'
+    + '<span class="tk"><span class="lab">创建</span>' + esc(t.created || "—") + '</span>'
+    + '<span class="tk"><span class="lab">跑完</span>' + esc(t.finished || "—") + '</span>'
+    + '<span class="tk"><span class="lab">状态</span>' + esc(t.status_label || "—") + '</span>'
+    + '<span class="tk"><span class="lab">盲审得分</span>' + (t.score ? '<b>' + t.score + '</b>' : "—") + '</span>'
+    + '<span class="tk"><span class="lab">目标期刊</span>' + esc(t.target_journal || "—") + '</span>'
+    + (t.model_name ? '<span class="tk"><span class="lab">模型</span>' + esc(t.model_name) + '</span>' : "");
+}
+async function switchTask(id, after) {
+  const r = await post("task", { action: "switch", id });
+  if (!r || !r.ok) { flash((r && r.error) || "切换任务失败"); return false; }
+  _TK_LIST = r.items || _TK_LIST;
+  _TK_CUR = id;
+  tkSyncSelects(id);
+  if (typeof after === "function") await after();
+  return true;
+}
+// 页面级统一初始化：任务列表 + 本轮模型下拉 + 各页的任务选择器
+async function bootTasks() {
+  await loadTasks();
+  tkSyncSelects(tkCur());
+  loadModelOptions();
+}
+
+// 本轮模型下拉（接模型档案接口；选中即切换全局激活模型，并记录到该论文任务）
+async function loadModelOptions() {
+  const el = $("pl-model");
+  if (!el) return;
+  const r = await post("model_list", {});
+  if (!r || !r.ok) { el.innerHTML = '<option value="">（未取到模型列表）</option>'; return; }
+  const ms = r.models || [];
+  el.innerHTML = ms.filter(m => m.saved || m.is_current).map(m =>
+    '<option value="' + esc(m.id) + '"' + (m.is_current ? " selected" : "") + '>' +
+    esc(m.label || m.id) + (m.has_key ? "" : "（缺 Key）") + (m.is_current ? " · 当前" : "") + '</option>'
+  ).join("") || ms.map(m => '<option value="' + esc(m.id) + '"' + (m.is_current ? " selected" : "") + '>' + esc(m.label || m.id) + '</option>').join("");
+}
 
 // ---------------- ⚡ 一键全流程（①定方向→②调研→③创新点/可行性→④苏格拉底定题→⑤人工审核） ----------------
 const PL_STAGE_ICON = { ok: "✅", warn: "⚠️", blocked: "⛔", fail: "❌", skip: "⏭️", todo: "·" };
@@ -940,24 +1134,54 @@ function plRenderStages(stages) {
       (PL_STAGE_ICON[s.status] || "·") + " " + esc(s.status) + "</td><td>" +
       esc(s.note || s.error || "—") + "</td></tr>").join("") + "</table>";
 }
-async function plLoadState() {
-  const r = await post("pipeline", { action: "state" });
+async function plLoadState(taskId) {
+  const r = await post("pipeline", { action: "state", task_id: taskId || "" });
   if (!r || !r.ok) return;
-  _plStages = (r.state || {}).stages || _plStages;
+  const st = r.state || {};
+  const stages = st.stages || [];
+  _plStages = stages.length ? stages : _plStages;
   renderThesisStrip();
-  $("pl-out").classList.remove("hidden");
-  $("pl-md").innerHTML = '<h4>选题链路明细</h4>' + plRenderStages((r.state || {}).stages);
+  // 「未开始」= 所有环节都还是 todo、且没有题目/方向/送审记录 → 明细区整体留空，
+  // 与刚进页面时一模一样（不再先渲染一张全是"待开始"的表，看着像已经跑过）。
+  const started = stages.some(s => s.status && s.status !== "todo") ||
+    !!st.topic || !!st.direction || !!st.review_inst;
+  $("pl-out").classList.toggle("hidden", !started);
+  $("pl-md").innerHTML = started ? '<h4>选题链路明细</h4>' + plRenderStages(stages) : "";
 }
+// 输入类型切换：只给方向 → 必须走苏格拉底问询（无「是否问询」选项）；给完整题目 → 由用户选择是否问询
+function plSyncInputType() {
+  const v = ($("pl-input-type") || {}).value || "direction";
+  const wrap = $("pl-ask-wrap"), lab = $("pl-topic-label");
+  if (wrap) wrap.classList.toggle("hidden", v !== "topic");
+  if (lab) lab.textContent = v === "direction"
+    ? "研究方向（AI 据此定方向 → 调研 → 精读 → 苏格拉底问询 → 生成合格题目，问询环节不可跳过）"
+    : "完整论文题目（可直接开跑；如需合格性检验，勾选下方「仍做苏格拉底问询」）";
+  const t = $("pf-topic");
+  if (t) t.placeholder = v === "direction"
+    ? "如：AI + 低空经济安全 / UAV 自组网入侵检测与可信度评估"
+    : "如：Explainable Decision-Credibility Monitoring for IDS in UAV Ad Hoc Networks";
+}
+if ($("pl-input-type")) {
+  $("pl-input-type").addEventListener("change", plSyncInputType);
+  plSyncInputType();
+}
+if ($("pl-task")) $("pl-task").addEventListener("change", () => {
+  tkRenderInfo();
+  // 写作向导按论文任务隔离 → 切任务时向导跟着切（不改变全局当前任务，只是查看）
+  bootGuide(($("pl-task").value === "__new__") ? "" : $("pl-task").value);
+});
 async function plRun(opts, label) {
   setStatus("pl-status", (label || "全流程") + " 启动中…");
+  pfSaveHide();                              // 新一轮开始 → 收起上一篇的「保存成果」卡
   const r = await post("pipeline", Object.assign({ action: "run" }, opts || {}));
   if (!r || !r.ok) { setStatus("pl-status", (r && r.error) || "执行失败", "err"); return; }
   $("pl-out").classList.remove("hidden");
   if (r.started) {
     // 贯通模式：后台线程执行，前端轮询
     setStatus("pl-status", r.note || "已在后台启动，页面每 20 秒自动刷新进度", "ok");
-    $("pl-md").innerHTML = '<p class="chat-hint">⏳ 全流程后台执行中：选题 → 文献调研 → 问询定题 →（可选审批）→ 实验（本机真实训练）→ 论文 → 盲审修改 → 查重 → Word 终稿入库。页面每 20 秒自动刷新进度，可随时离开。</p>';
-    plLoadState(); pfRefresh();
+    $("pl-md").innerHTML = '<p class="chat-hint">⏳ 全流程后台执行中：选题 → 文献调研 → 苏格拉底问询定题 →（可选审批）→ 实验（本机真实训练）→ 论文 → 盲审修改 → 查重 → Word 终稿入库。页面每 20 秒自动刷新进度，可随时离开。</p>';
+    await loadTasks(); tkSyncSelects(r.task_id || ""); plLoadState(r.task_id || ""); pfRefresh();
+    refreshGuide(r.task_id || "");
     return;
   }
   $("pl-md").innerHTML = renderMarkdown(r.report_md || "") +
@@ -972,28 +1196,240 @@ async function plRun(opts, label) {
   if (r.review_inst) msg += "；已提交人工审核 " + r.review_inst;
   setStatus("pl-status", msg, blk ? "warn" : "ok");
   if (r.guide_steps) { _gdDone = r.guide_steps; renderGuide(); }
+  await loadTasks(); tkSyncSelects(r.task_id || ""); tkRenderInfo();
+  refreshGuide(r.task_id || "");
 }
-$("pl-run").addEventListener("click", () => plRun({
-  full: true,
-  topic: (($("pf-topic") || {}).value || "").trim(),
-  resume_text: $("pl-resume").value.trim(), query: $("pl-query").value.trim(),
-  sources: $("pl-sources").value.trim(), limit: +$("pl-limit").value || 20,
-  collect_n: +$("pl-collect").value || 30, digest_n: +$("pl-digest").value || 3,
-  auto_review: !!($("pl-need-review") || {}).checked,
-  no_exp: !!($("pl-no-exp") || {}).checked,
-  lang: ($("pl-lang") || {}).value || "zh",
-  force: true }, "一键全流程（贯通终稿入库）"));
-$("pl-resume-btn").addEventListener("click", () => plRun({ full: true }, "继续全流程"));
+// 收集启动表单（输入类型 / 任务 / 模型 都在这里统一取）
+// —— 实验数据集：注册表读取 / 勾选渲染 / 注册交互 ——
+// 背景：此前实验环节只能跑 AI 现场编的仿真脚本，真实数据集进不来，
+// 导致论文地基（真实数据 + 泄漏审计）不成立。这里补上「选用真实数据集」的入口。
+async function dsRefresh() {
+  const box = $("pl-ds-list");
+  if (!box) return;
+  try {
+    const r = await post("paperflow", { action: "datasets", sub: "list" });
+    const items = (r && r.items) || [];
+    dsCache = items;
+    if (!items.length) {
+      box.innerHTML = '<span class="muted">还没有注册数据集。点右侧「注册本地数据集…」添加（如 UAVIDS-2025.csv）。</span>';
+      return;
+    }
+    const picked = new Set(dsPicked);
+    box.innerHTML = items.map((it) => {
+      const ck = picked.has(it.id) ? " checked" : "";
+      const meta = [it.rows != null ? it.rows.toLocaleString() + " 行" : "",
+                    it.cols != null ? it.cols + " 列" : "",
+                    (it.ext || "").replace(".", "").toUpperCase(),
+                    it.size_human || ""].filter(Boolean).join(" · ");
+      return '<label class="ds-item"><input type="checkbox" value="' + esc(it.id) + '"' + ck + '>' +
+        '<span class="ds-item-b"><b>' + esc(it.name) + '</b>' +
+        '<span class="ds-item-m">' + esc(meta) + '</span>' +
+        '<span class="ds-item-p" title="' + esc(it.path) + '">' + esc(it.path) + '</span>' +
+        (it.note ? '<span class="ds-item-n">' + esc(it.note) + '</span>' : '') +
+        '</span><button type="button" class="ds-del" data-id="' + esc(it.id) + '" title="移除">×</button></label>';
+    }).join("");
+    box.querySelectorAll("input[type=checkbox]").forEach((x) => {
+      x.addEventListener("change", () => {
+        if (x.checked) dsPicked.add(x.value); else dsPicked.delete(x.value);
+        dsHintUpdate();
+      });
+    });
+    box.querySelectorAll(".ds-del").forEach((b) => {
+      b.addEventListener("click", async (ev) => {
+        ev.preventDefault(); ev.stopPropagation();
+        const id = b.getAttribute("data-id");
+        if (!confirm("从注册表移除数据集「" + id + "」？\n（只删登记信息，不删你的数据文件）")) return;
+        await post("paperflow", { action: "datasets", sub: "unregister", id });
+        dsPicked.delete(id);
+        dsRefresh();
+      });
+    });
+    dsHintUpdate();
+  } catch (e) {
+    box.innerHTML = '<span class="muted">数据集列表读取失败：' + esc(String(e)) + '</span>';
+  }
+}
+let dsCache = [];
+let dsPicked = new Set();
+function dsHintUpdate() {
+  const h = $("pl-ds-hint");
+  if (!h) return;
+  if (dsPicked.size) {
+    h.textContent = "已选 " + dsPicked.size + " 个真实数据集：实验脚本将直接读取这些文件；若脚本执行失败，不会用仿真脚本顶替（避免产出与题目无关的论文）。";
+    h.className = "ds-hint on";
+  } else {
+    h.textContent = "未选数据集：实验将按实验方案生成可复现仿真数据。";
+    h.className = "ds-hint";
+  }
+}
+function plFormOpts() {
+  const picked = (($("pl-task") || {}).value || "__new__");
+  const o = {
+    full: true,
+    topic: (($("pf-topic") || {}).value || "").trim(),
+    input_type: ($("pl-input-type") || {}).value || "direction",
+    ask_when_topic: !!($("pl-ask-topic") || {}).checked,
+    model: ($("pl-model") || {}).value || "",
+    resume_text: ($("pl-resume") || {}).value ? $("pl-resume").value.trim() : "",
+    query: ($("pl-query") || {}).value ? $("pl-query").value.trim() : "",
+    sources: ($("pl-sources") || {}).value ? $("pl-sources").value.trim() : "arxiv,openalex,crossref,s2",
+    limit: +($("pl-limit") || {}).value || 20,
+    collect_n: +($("pl-collect") || {}).value || 30,
+    digest_n: +($("pl-digest") || {}).value || 3,
+    auto_review: !!($("pl-need-review") || {}).checked,
+    no_exp: !!($("pl-no-exp") || {}).checked,
+    lang: ($("pl-lang") || {}).value || "zh",
+    template: ($("pl-tpl") || {}).value || "",
+    datasets: Array.from(document.querySelectorAll("#pl-ds-list input[type=checkbox]:checked"))
+      .map((x) => x.value),
+    force: true,
+  };
+  if (picked === "__new__") o.new_task = true; else o.task_id = picked;
+  return o;
+}
+// —— 数据集注册交互 ——
+if ($("pl-ds-add")) {
+  $("pl-ds-add").addEventListener("click", () => {
+    const b = $("pl-ds-reg");
+    b.style.display = b.style.display === "none" ? "block" : "none";
+  });
+}
+if ($("pl-ds-cancel")) {
+  $("pl-ds-cancel").addEventListener("click", () => {
+    $("pl-ds-reg").style.display = "none";
+    $("pl-ds-regmsg").textContent = "";
+  });
+}
+if ($("pl-ds-save")) {
+  $("pl-ds-save").addEventListener("click", async () => {
+    const path = (($("pl-ds-path") || {}).value || "").trim();
+    const msg = $("pl-ds-regmsg");
+    if (!path) { msg.textContent = "请填写数据文件的绝对路径"; return; }
+    msg.textContent = "探测并注册中…";
+    const r = await post("paperflow", {
+      action: "datasets", sub: "register",
+      path, name: (($("pl-ds-name") || {}).value || "").trim(),
+      note: (($("pl-ds-note") || {}).value || "").trim(),
+    });
+    if (!r || !r.ok) { msg.textContent = "注册失败：" + ((r && r.error) || "未知错误"); return; }
+    const it = r.item || {};
+    msg.textContent = "已注册：" + it.name + "（" +
+      (it.rows != null ? it.rows.toLocaleString() + " 行 × " : "") +
+      (it.cols != null ? it.cols + " 列" : "") + "）";
+    if (it.probe_error) msg.textContent += " ⚠ " + it.probe_error;
+    dsPicked.add(it.id);
+    $("pl-ds-path").value = ""; $("pl-ds-name").value = ""; $("pl-ds-note").value = "";
+    dsRefresh();
+  });
+}
+dsRefresh();
+$("pl-run").addEventListener("click", () => {
+  const o = plFormOpts();
+  if (!o.topic) {
+    setStatus("pl-status", o.input_type === "direction"
+      ? "请先填写研究方向（≥10 字），系统会走完整的问询定题链路"
+      : "请先填写完整论文题目", "err");
+    return;
+  }
+  // 勾选了「自动提交人工审批」→ 真正执行前先弹确认：
+  // 让用户明白会在流程中心生成一条待审批实例，而不是莫名多出一条流程。
+  if (o.auto_review) {
+    if (!confirm("确认在全流程中自动提交人工审批？\n\n" +
+      "· 题目通过苏格拉底问询、判定合格后，系统会自动在「流程中心」创建一条审核流程（论文选题审核）\n" +
+      "· 流程需要人工处理（导师审核 → 学院终审），不会自动通过\n" +
+      "· 送审不影响论文继续推进；之后也可用「提交人工审批」按钮随时补送\n\n" +
+      "点「确定」开始执行，点「取消」返回。")) return;
+  }
+  plRun(o, o.new_task ? "新建论文任务并跑全流程" : "在本论文任务上继续跑全流程");
+});
+// —— 提交人工审批：把已合格的题目送到流程中心（可事后补送，无需重跑全流程）——
+$("pl-review").addEventListener("click", async () => {
+  const picked = (($("pl-task") || {}).value || "");
+  const tid = picked === "__new__" ? tkCur() : (picked || tkCur());
+  if (!confirm("确认提交人工审批？\n\n" +
+    "· 将把当前任务的**已合格题目**（含苏格拉底问询记录、创新点、可行性、文献依据）提交到「流程中心」\n" +
+    "· 提交后在「流程中心 → 我的待办」生成待办，需人工审核（导师审核 → 学院终审）\n" +
+    "· 题目必须是已通过问询的合格题目，否则不予送审\n\n" +
+    "点「确定」提交，点「取消」放弃。")) return;
+  setStatus("pl-status", "提交人工审批中…");
+  const r = await post("pipeline", { action: "review", task_id: tid });
+  if (!r || !r.ok) { setStatus("pl-status", (r && r.error) || "提交失败", "err"); return; }
+  setStatus("pl-status", r.note || ("已提交人工审核 " + r.inst_id), "ok");
+  // 在结果区给出醒目回执 + 直达流程中心的入口（独立容器，不会被状态刷新冲掉）
+  if ($("pl-out")) $("pl-out").classList.remove("hidden");
+  if ($("pl-review-out")) $("pl-review-out").innerHTML = plReviewCard(r);
+  if (typeof bpmBadges === "function") {
+    try {
+      const t = await post("bpm", { action: "todo" });
+      if (t && t.stats) bpmBadges(t.stats);
+    } catch (e) { /* 忽略 */ }
+  }
+  await loadTasks(); tkSyncSelects(tid); plLoadState(tid);
+});
+// 送审成功回执卡（含「去流程中心处理」按钮）
+function plReviewCard(r) {
+  const iid = esc(r.inst_id || "");
+  const topic = esc(r.title || "");
+  return '<div class="pf-card" style="border-left:3px solid var(--accent);padding:10px 12px;margin:0 0 12px">' +
+    '<b>已提交人工审批</b>　<span class="bpm-badge run">待审核</span>' +
+    '<div class="chat-hint" style="margin:6px 0 0">' +
+    "流程：论文选题审核　·　实例编号 <code>" + iid + "</code>" +
+    (topic ? "<br>题目：" + topic : "") +
+    "<br>请到「🔀 流程中心 → 我的待办」处理（导师审核 → 学院终审）。" +
+    '</div><div style="margin-top:8px">' +
+    '<button class="btn-mini" id="pl-goto-bpm">去流程中心处理</button></div></div>';
+}
+document.addEventListener("click", ev => {
+  if (ev.target && ev.target.id === "pl-goto-bpm") {
+    const tab = document.querySelector('[data-tab="bpm"]');
+    if (tab) tab.click();
+  }
+});
+$("pl-resume-btn").addEventListener("click", () => {
+  const picked = (($("pl-task") || {}).value || "__new__");
+  plRun({ full: true, task_id: picked === "__new__" ? tkCur() : picked, force: false },
+        "断点续跑");
+});
+// ---------------------------------------------------------------
+// 把一个论文任务的「运行态」整体归零 → 回到「未开始」
+//   · 后端：该任务的 选题链路(pipeline) + 论文链路(paperflow) 状态置空，
+//           该任务的「写作向导」十步完成标记清空；
+//   · 前端：「论文创作」页（阶段条 / 环节表 / 题目摘要 / 实验面板 / 明细）与
+//           「工作台」（工作总览数字 + 选题链路 + 论文链路）一并按空状态重绘。
+// 只清**流程状态**：已收录的文献、已生成的 Word 终稿与「我的论文」条目都不动；
+// 只影响该任务，其他论文任务的历史照旧可查。
+//   opts.silent = true → 不写「已重置」提示（流程跑完自动归零时用）
+// ---------------------------------------------------------------
+async function resetTaskRun(tid, opts) {
+  opts = opts || {};
+  const t = (tid || "").trim() || tkCur();
+  try {
+    await post("pipeline", { action: "reset", task_id: t });
+    await post("paperflow", { action: "reset", task_id: t });
+    await post("guide", { action: "save", task_id: t, steps: {} });
+  } catch (e) { /* 静默：单个重置失败不应阻断整页回到未开始 */ }
+  // 先清本地缓存与运行期临时提示，避免切回页面时闪现旧进度
+  _gdDone = {}; _gdSel = null; _plStages = []; _pfStages = {};
+  clearRunHint();
+  if ($("pl-review-out")) $("pl-review-out").innerHTML = "";
+  // 正在看这个任务 → 立即按后端（已归零）的状态重绘；否则切回来时由 switchTab 重载
+  if (_paneVisible("thesis")) {
+    await bootGuide(t);
+    await pfRefresh();
+    plLoadState(t);
+  }
+  if (!opts.silent) setStatus("pl-status", "已重置该任务，可重新全流程", "ok");
+  // 工作台：总览数字 + 两条链路卡同步归零
+  if (_paneVisible("workbench")) bootWorkbench(true);
+  else _wbLoaded = false;
+}
+
 $("pl-reset").addEventListener("click", async () => {
-  if (!confirm("确认重置全流程状态？（不删除已收录的文献、已生成的产物与流程实例）")) return;
-  const r = await post("pipeline", { action: "reset" });
-  await post("paperflow", { action: "reset" });
-  if (!r || !r.ok) { setStatus("pl-status", (r && r.error) || "重置失败", "err"); return; }
-  $("pl-out").classList.add("hidden");
-  $("pl-md").innerHTML = "";
-  if ($("pf-stages")) $("pf-stages").innerHTML = "";
-  if ($("pf-report")) $("pf-report").innerHTML = "";
-  setStatus("pl-status", "已重置，可重新一键全流程", "ok");
+  const picked = (($("pl-task") || {}).value || tkCur());
+  const tid = picked === "__new__" ? tkCur() : picked;
+  if (!confirm("确认重置该论文任务的流程状态？（不删除已收录的文献、已生成的产物与流程实例；其他论文任务不受影响）")) return;
+  await resetTaskRun(tid);
+  await loadTasks(); tkSyncSelects(tid);
 });
 
 // ---------------- 论文精读 ----------------
@@ -1013,17 +1449,26 @@ $("dg-copy").addEventListener("click", async () => {
 });
 
 // 查看全流程运行记录（方向 → 调研 → 精读 → 问询定题），在文献检索/论文精读页展示
-async function showPipelineRecords(statusEl, outEl, mdEl) {
+// 支持按「论文任务」查看：默认当前任务，可下拉切到任意历史论文（各自独立的调研/精读记录）
+async function showPipelineRecords(statusEl, outEl, mdEl, taskSel) {
   setStatus(statusEl, "加载运行记录…");
-  const r = await post("pipeline", { action: "records" });
+  const tid = (taskSel && $(taskSel) && $(taskSel).value) || "";
+  const r = await post("pipeline", { action: "records", task_id: tid });
   if (!r || !r.ok) { setStatus(statusEl, (r && r.error) || "加载失败", "err"); return; }
   const box = $(outEl), md = $(mdEl);
   if (box) box.classList.remove("hidden");
   if (md) md.innerHTML = renderMarkdown(r.records_md || "");
-  setStatus(statusEl, r.records_md && r.records_md.indexOf("还没有选题链路") < 0 ? "已显示运行记录" : "暂无记录（可到论文创作页开始全流程）", "ok");
+  const t = r.task || {};
+  setStatus(statusEl, r.records_md && r.records_md.indexOf("还没有选题链路") < 0
+    ? "已显示运行记录：" + ((t.title || "当前任务")).slice(0, 28) : "暂无记录（可到论文创作页开始全流程）", "ok");
 }
-$("dg-record").addEventListener("click", () => showPipelineRecords("dg-record-status", "dg-record-out", "dg-record-md"));
-$("s-record").addEventListener("click", () => showPipelineRecords("s-record-status", "s-record-out", "s-record-md"));
+$("dg-record").addEventListener("click", () => showPipelineRecords("dg-record-status", "dg-record-out", "dg-record-md", "dg-record-task"));
+if ($("dg-record-task")) $("dg-record-task").addEventListener("change", () =>
+  showPipelineRecords("dg-record-status", "dg-record-out", "dg-record-md", "dg-record-task"));
+if ($("s-record")) $("s-record").addEventListener("click", () =>
+  showPipelineRecords("s-record-status", "s-record-out", "s-record-md", "s-record-task"));
+if ($("s-record-task")) $("s-record-task").addEventListener("change", () =>
+  showPipelineRecords("s-record-status", "s-record-out", "s-record-md", "s-record-task"));
 
 // ---------------- 算法生成 / 校验 / 自动训练设计（实验页） ----------------
 let _agLast = "", _tpLast = "";
@@ -1911,10 +2356,14 @@ $("dp-save").addEventListener("click", async () => {
 
 boot();
 
-// ---------------- 换肤（白蓝 / 暗夜蓝 / 青绿） ----------------
-const SKINS = ["blue", "pink", "dark", "green"];
+// ---------------- 换肤（黑白[默认] / 白蓝 / 粉樱 / 暗夜 / 青绿 / 水墨黑白） ----------------
+// 注意：`mono` 是第一项＝默认主题，它的配色就是 style 里的 `:root`（首屏无需 JS 也是黑白）。
+// `blue` 由 `html[data-skin="blue"]` 提供。
+const SKINS = ["mono", "blue", "pink", "dark", "green", "ink"];
+const SKIN_NAMES = { mono: "黑白", blue: "白蓝", pink: "粉樱", dark: "暗夜", green: "青绿", ink: "水墨黑白" };
+const SKIN_DEFAULT = "mono";
 function applySkin(name) {
-  if (!SKINS.includes(name)) name = "blue";
+  if (!SKINS.includes(name)) name = SKIN_DEFAULT;
   document.documentElement.setAttribute("data-skin", name);
   localStorage.setItem("ra_skin", name);
   document.querySelectorAll(".skin-btn").forEach(b => b.classList.toggle("active", b.dataset.skin === name));
@@ -1924,10 +2373,22 @@ function buildSkinSwitchers() {
     const box = $(id);
     if (!box) return;
     box.innerHTML = '<span class="lbl">主题</span>' +
-      SKINS.map(s => '<button class="skin-btn" data-skin="' + s + '" title="' + s + '"></button>').join("");
+      SKINS.map(s => {
+        const nm = SKIN_NAMES[s] || s;
+        return '<button class="skin-btn" data-skin="' + s + '" title="' + nm + (s === SKIN_DEFAULT ? "（默认）" : "") +
+          '" aria-label="切换到' + nm + '主题"></button>';
+      }).join("");
     box.querySelectorAll(".skin-btn").forEach(b => b.addEventListener("click", () => applySkin(b.dataset.skin)));
   });
-  applySkin(localStorage.getItem("ra_skin") || "blue");
+  // 本次把默认主题从「白蓝」改为「黑白」。但浏览器 localStorage 里多半存着旧的选择（用户之前点过的），
+  // 会让"改了默认"看起来没生效。用一个版本标记做**一次性归位**：清掉旧值→落到新默认，
+  // 之后用户再自己选的主题照常记住（版本不变就不再干预）。
+  const SKIN_V = "2";
+  if (localStorage.getItem("ra_skin_v") !== SKIN_V) {
+    localStorage.setItem("ra_skin_v", SKIN_V);
+    localStorage.removeItem("ra_skin");
+  }
+  applySkin(localStorage.getItem("ra_skin") || SKIN_DEFAULT);
 }
 buildSkinSwitchers();
 
@@ -2132,58 +2593,80 @@ async function refreshExps() {
   $("lab-tables").innerHTML = renderMarkdown(r.markdown || "**实验台账**：暂无。");
 }
 
-// —— 论文实验总览：把「论文创作」自动跑的实验接到实验台账页（联动） ——
-async function loadLabPfExp() {
-  const box = $("lab-pf-exp");
-  if (!box) return;
-  const r = await post("paperflow", { action: "status" });
-  const exp = (r && r.experiment) || null;
-  if (!exp || !exp.plan) {
-    box.innerHTML = '<p class="chat-hint">论文创作页还没有跑过实验。去「论文创作」启动全流程后，这里会展示实验设计全貌。</p>';
+// —— 论文实验总览：**先选论文再看实验** ——
+// 以前这里一进页面就 `paperflow/status`（不给 task_id → 取"当前任务"）把整段实验铺开：
+//   ① 没跑过实验时是一句空话，跑过之后又突然冒出一大段，排版很跳；
+//   ② "当前任务"是**全局指针**，用户在论文创作页切了任务，这里会跟着变，且看不出是哪篇。
+// 现在改为：选择器只列「有实验数据」的论文任务，选谁看谁；未选择时只给一句引导。
+let _labExpItems = [];
+async function loadLabPfExp(force) {
+  const box = $("lab-pf-exp"), sel = $("lab-exp-task"), btn = $("lab-import-exp");
+  if (!box || !sel) return;
+  // 1) 拉论文清单（首次进入；或每次进页签 force=true 重拉，跑完新实验后列表不会漏）
+  if (force || !_labExpItems.length) {
+    const r = await post("paperflow", { action: "exp_list" });
+    _labExpItems = (r && r.items) || [];
+    const keep = sel.value || "";
+    sel.innerHTML = '<option value="">— 请选择论文 —</option>' + _labExpItems.map(it =>
+      '<option value="' + esc(it.task_id) + '">' + esc(it.title) +
+      (it.is_current ? "（当前论文）" : "") +
+      (it.metrics ? "（" + it.metrics + " 项指标" : "") +
+      (it.figures ? " · " + it.figures + " 图" : "") +
+      (it.has_results ? "" : " · 无结果") +
+      (it.metrics || it.figures ? "）" : "") + '</option>').join("");
+    sel.value = _labExpItems.some(x => x.task_id === keep) ? keep : "";
+  }
+  if (btn) { btn.classList.add("hidden"); btn.onclick = null; }
+  setStatus("lab-exp-status", "");
+  // 2) 没有可选论文 / 还没选 → 只给引导，不渲染任何实验内容
+  if (!_labExpItems.length) {
+    box.innerHTML = '<p class="chat-hint">还没有跑过实验的论文。到「论文创作」启动一次含实验的全流程后，这里就能选那篇论文，回看它的实验设计与真实结果。</p>';
     return;
   }
-  // 复用论文创作页的实验渲染，外加「导入台账」按钮
-  const tmp = document.createElement("div");
-  tmp.innerHTML = (function () {
-    const st = exp.stages || {};
-    const chip = (sid, label) => {
-      const s = st[sid] || {};
-      const ic = { ok: "✅", fail: "❌", blocked: "⛔", warn: "⚠️", todo: "○", run: "…" }[s.status] || "○";
-      return '<span class="chip">' + ic + ' ' + label + '</span>';
-    };
-    const planMd = exp.plan_md ? renderMarkdown(exp.plan_md) : '<p class="chat-hint">（无方案说明）</p>';
-    let tbl = "";
-    if ((exp.table || []).length) {
-      const groups = {};
-      exp.table.forEach(x => (groups[x.group] = groups[x.group] || []).push(x));
-      const rows = Object.entries(groups).map(([g, items]) =>
-        '<tr><td rowspan="' + items.length + '" style="vertical-align:top"><b>' + esc(g) + '</b></td>' +
-        items.map(it => '<td>' + esc(it.metric) + '</td><td>' + (it.mean != null ? Number(it.mean).toFixed(4) : "—") +
-          '</td><td>' + (it.std != null ? "±" + Number(it.std).toFixed(4) : "—") + '</td></tr>').join("")).join("");
-      tbl = '<table class="tbl" style="margin-top:10px"><tr><th>分组</th><th>指标</th><th>均值</th><th>±std</th></tr>' + rows + '</table>';
+  const tid = sel.value;
+  if (!tid) {
+    box.innerHTML = '<p class="chat-hint">请在上方选择一篇论文：这里会展示它当时怎么做这个实验——数据怎么造、模型怎么搭、对照了哪些基线、结果如何，并可把结果一键登记到下方实验台账。</p>';
+    return;
+  }
+  // 3) 按选中的任务取实验（task_id 明确，不受"当前任务"指针影响）
+  setStatus("lab-exp-status", "加载中…");
+  const r = await post("paperflow", { action: "exp", task_id: tid });
+  const exp = (r && r.experiment) || null;
+  if (!exp || !exp.plan) {
+    setStatus("lab-exp-status", "");
+    box.innerHTML = '<p class="chat-hint">该论文没有可展示的实验数据（可能未跑过实验环节，或实验方案已被清空）。</p>';
+    return;
+  }
+  setStatus("lab-exp-status", "");
+  // 该论文产物的保留倒计时（未下载 → 30 天后自动清除；可直接下载成果包）
+  let retNote = "";
+  try {
+    const rr = await post("task", { action: "retention", id: tid });
+    const ri = (rr && rr.retention) || {};
+    if (ri.cleared_at) {
+      retNote = '<p class="chat-hint" style="margin:0 0 10px">该论文的产物已清除（超过 30 天未下载或用户手动清除）。</p>';
+    } else if (ri.keep) {
+      retNote = '<p class="chat-hint" style="margin:0 0 10px">该论文成果已下载，转长期保留，不再倒计时。</p>';
+    } else if (ri.has_files) {
+      const dl = "/download/artifacts/?task_id=" + encodeURIComponent(tid) + "&token=" + encodeURIComponent(getToken());
+      retNote = '<p class="chat-hint" style="margin:0 0 10px">保留状态：' + esc(ri.label || "已完成")
+        + '（未下载则到期自动清除）　<a class="btn-mini" href="' + dl + '" download>下载成果包（zip）</a></p>';
     }
-    const analysis = exp.analysis ? renderMarkdown(exp.analysis) : '<p class="chat-hint">（结果分析尚未生成）</p>';
-    return '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">' +
-      chip("exp_plan", "方案") + chip("exp_script", "脚本") + chip("exp_run", "执行") +
-      chip("exp_analyze", "分析") + chip("assets", "图表") +
-      ' <button class="run ghost" id="lab-import-exp" style="margin:0 0 0 auto">导入台账</button></div>' +
-      '<h5 style="margin:8px 0 4px;color:var(--accent2);font-size:13px">实验设计说明</h5>' +
-      '<div class="md" style="font-size:13px">' + planMd + '</div>' +
-      (tbl ? '<h5 style="margin:12px 0 4px;color:var(--accent2);font-size:13px">真实结果（results.json）</h5>' + tbl : "") +
-      '<h5 style="margin:12px 0 4px;color:var(--accent2);font-size:13px">结果分析</h5>' +
-      '<div class="md" style="font-size:13px">' + analysis + '</div>';
-  })();
-  box.innerHTML = tmp.innerHTML;
-  const btn = $("lab-import-exp");
-  if (btn) btn.addEventListener("click", () => importPfExpToLedger(exp));
+  } catch (e) { /* 静默：取不到保留状态不影响实验展示 */ }
+  box.innerHTML = retNote + renderPfExpHTML(exp);
+  if (btn) {
+    const picked = _labExpItems.filter(x => x.task_id === tid)[0] || {};
+    btn.classList.remove("hidden");
+    btn.onclick = () => importPfExpToLedger(exp, picked.title || "");
+  }
 }
+// 选中论文 → 加载其实验
+if ($("lab-exp-task")) $("lab-exp-task").addEventListener("change", () => loadLabPfExp());
 
-async function importPfExpToLedger(exp) {
+async function importPfExpToLedger(exp, label) {
   // 把论文实验一键登记到实验台账（联动：自动实验 ↔ 人工台账）
-  const topic = (exp.plan && (exp.plan.rationale || "")) || "论文自动实验";
-  const name = ("论文全流程实验 · " + (exp.results && exp.results.n_flows ? exp.results.n_flows + " 流量" : "")).trim();
+  const name = ("论文全流程实验 · " + (label || (exp.plan && exp.plan.task) || "")).trim().replace(/·\s*$/, "").trim();
   const seed = ((exp.plan && exp.plan.seeds) || []).join(",");
-  const first = (exp.table || [])[0];
   const result = {};
   (exp.table || []).forEach(r => { result[r.group + "." + r.metric] = Number(r.mean).toFixed(4); });
   const r = await post("experiment", {
@@ -2197,8 +2680,11 @@ async function importPfExpToLedger(exp) {
     const last = ((exps.experiments || []).slice(-1))[0];
     if (last) await post("experiment", { action: "update", id: last.id, result: result });
     refreshExps();
+    // 反馈写在本卡的按钮下方（原来只写在下方的"登记实验"卡里，点了按钮像没反应）
+    setStatus("lab-exp-status", "已导入下方实验台账（含 " + Object.keys(result).length + " 项指标结果）", "ok");
     setStatus("ex-status-bar", "已导入实验台账（含指标结果）", "ok");
   } else {
+    setStatus("lab-exp-status", (r.error || "导入失败"), "err");
     setStatus("ex-status-bar", (r.error || "导入失败"), "err");
   }
 }
@@ -2608,8 +3094,16 @@ async function bpmRenderTodo() {
   if (r.stats) bpmBadges(r.stats);
   const items = r.todo || [];
   if (!items.length) {
-    box.innerHTML = '<div class="bpm-card"><p class="chat-hint" style="margin:0">当前没有待办任务。' +
-      '去「发起流程」提交一个审批，或等他人转办/委派给你。</p></div>';
+    box.innerHTML = '<div class="bpm-card"><p class="chat-hint" style="margin:0">当前没有待办任务。</p>' +
+      '<p class="bpm-meta" style="margin:6px 0 0">获取待办的两种方式：' +
+      '① 在「论文创作」页点「<b>提交人工审批</b>」，把已合格的论文题目送审（也可在「开始全流程」前勾选自动送审）；' +
+      '② 用下方「发起流程」提交一个审批，或等他人转办/委派给你。</p>' +
+      '<div class="bpm-acts" style="margin-top:8px"><button class="btn-mini" id="bpm-goto-thesis">去论文创作送审</button></div></div>';
+    const g = $("bpm-goto-thesis");
+    if (g) g.addEventListener("click", () => {
+      const tab = document.querySelector('[data-tab="thesis"]');
+      if (tab) tab.click();
+    });
     return;
   }
   box.innerHTML = items.map(t => {
@@ -3166,25 +3660,29 @@ async function pfRefresh() {
       : '<p class="chat-hint">尚未开始。填好题目点「▶ 启动全流程」。</p>';
   }
   const rep = $("pf-report");
-  if (rep && r.round) {
-    rep.innerHTML = "<b>校正/当前题目：</b>" + esc(r.topic || "") +
-      "　<b>盲审轮次：</b>" + (r.round || 0) +
-      "　<b>均分轨迹：</b>" + esc((r.scores || []).join(" → ") || "—") +
-      (r.done ? "　<b style='color:var(--ok,#0a8)'>✅ 已达标</b>" : "") +
-      (r.outputs && Object.keys(r.outputs).length
-        ? "<br><b>产物：</b>" + esc(Object.keys(r.outputs).join("、")) : "");
+  if (rep) {
+    // 一律以最新状态重写（不再"round 为空就保持原样"）——
+    // 否则启动时写入的"执行中"提示会一直留在那里，流程结束后看着像没跑完。
+    rep.innerHTML = r.round
+      ? "<b>校正/当前题目：</b>" + esc(r.topic || "") +
+        "　<b>盲审轮次：</b>" + (r.round || 0) +
+        "　<b>均分轨迹：</b>" + esc((r.scores || []).join(" → ") || "—") +
+        (r.done ? "　<b style='color:var(--ok,#0a8)'>✅ 已达标</b>" : "") +
+        (r.outputs && Object.keys(r.outputs).length
+          ? "<br><b>产物：</b>" + esc(Object.keys(r.outputs).join("、")) : "")
+      : (r.topic ? "<b>当前题目：</b>" + esc(r.topic) : "");
   }
-  renderPfExperiment(r.experiment);
+  // 实验卡只在"本轮确实有环节记录"时展示：整轮跑完归零后 stages 为空 → 这张卡也回到未开始，
+  // 让「论文创作」页真的干净。想回看某篇论文当时怎么做的实验，去「实验与数据 → 实验台账」
+  // 的「论文实验总览」按论文选（那边的数据是保留下来的）。
+  renderPfExperiment(Object.keys(r.stages || {}).length ? r.experiment : null);
 }
 
 // —— 实验设计面板：把「怎么设计、怎么做的」可视化 ——
-function renderPfExperiment(exp) {
-  const box = $("pf-exp");
-  if (!box) return;
-  if (!exp || !exp.plan) {
-    box.innerHTML = '<p class="chat-hint">尚未生成实验方案。跑完「实验方案 → 脚本 → 执行」后，这里会展示实验设计全貌。</p>';
-    return;
-  }
+// 渲染成 HTML 字符串，**论文创作页与实验台账页共用**（原来实验台账另抄了一份，容易漂移）。
+//   opts.extra：插在 chips 行右侧的附加 HTML（例：实验台账页的「导入台账」按钮）
+function renderPfExpHTML(exp, opts) {
+  opts = opts || {};
   const st = exp.stages || {};
   const chip = (sid, label) => {
     const s = st[sid] || {};
@@ -3222,10 +3720,10 @@ function renderPfExperiment(exp) {
     '<a class="run ghost" style="margin-top:0;text-decoration:none;padding:7px 14px;display:inline-block" href="/download/exp_results/?token=' + encodeURIComponent(token) + '" download="results.json">下载实验结果 JSON</a>' +
     '<span style="font-size:11.5px;color:var(--muted);align-self:center">下载后可用本机 Python（numpy/scikit-learn）复现训练</span></div>';
 
-  box.innerHTML =
-    '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">' +
+  return '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">' +
       chip("exp_plan", "方案") + chip("exp_script", "脚本") + chip("exp_run", "执行") +
       chip("exp_analyze", "分析") + chip("assets", "图表") +
+      (opts.extra || "") +
     '</div>' +
     '<h5 style="margin:8px 0 4px;color:var(--accent2);font-size:13px">实验设计说明</h5>' +
     '<div class="md" style="font-size:13px">' + planMd + '</div>' +
@@ -3234,6 +3732,15 @@ function renderPfExperiment(exp) {
     '<div class="md" style="font-size:13px">' + analysis + '</div>' +
     script +
     (exp.script_text ? dl : "");
+}
+function renderPfExperiment(exp) {
+  const box = $("pf-exp");
+  if (!box) return;
+  if (!exp || !exp.plan) {
+    box.innerHTML = '<p class="chat-hint">尚未生成实验方案。跑完「实验方案 → 脚本 → 执行」后，这里会展示实验设计全貌。</p>';
+    return;
+  }
+  box.innerHTML = renderPfExpHTML(exp);
 }
 const pfRun = async () => {
   const topic = ($("pf-topic") || {}).value || "";
@@ -3266,8 +3773,151 @@ async function liveTick() {
   const d = await post("runstate", { action: "state" });
   if (d && d.ok) renderLive(d);
 }
+// ---------------- 实时运行监控：折叠 / 展开 ----------------
+// 规则：没有论文在跑（且非中断）→ 自动折叠，让工作台把空间让给任务历史；
+//       有任务在跑或已中断 → 自动展开；用户手动开合过则不再自动干预。
+let _livePinned = false;
+let _liveGuideSig = "";   // 运行状态签名：变化时刷新写作向导
+let _liveWasRunning = false;   // 上一帧是否在运行 —— 用于捕捉"刚跑完"这一跳变
+
+function liveSetCollapsed(on) {
+  const box = $("wb-live");
+  if (!box) return;
+  on = !!on;
+  if (box.classList.contains("is-collapsed") === on) return;   // 无变化，避免频繁改 DOM
+  setCardCollapsed(box, on);
+}
+
+function liveToggle() {
+  const box = $("wb-live");
+  if (!box) return;
+  _livePinned = true;                                        // 用户已接管
+  liveSetCollapsed(!box.classList.contains("is-collapsed"));
+}
+
+function liveAuto(running, inter) {
+  if (running || inter) {
+    if (running) _livePinned = false;                        // 新一轮运行开始 → 交回自动
+    liveSetCollapsed(false);
+    return;
+  }
+  if (!_livePinned) liveSetCollapsed(true);
+}
+
+(function bindLiveHead() {
+  const h = $("live-head");                                    // 点标题栏也能开合（键盘操作交给按钮）
+  if (h) h.addEventListener("click", () => liveToggle());
+  const lf = $("live-fold");                                   // 药丸按钮：阻止冒泡，避免与头部点击叠加
+  if (lf) lf.addEventListener("click", ev => { ev.stopPropagation(); liveToggle(); });
+})();
+
+// 运行结束：把**只在运行期成立**的临时提示清空（"启动中…"、"已在后台启动，页面每 20 秒自动刷新进度"、
+// "已提交，后台执行中（约 20–40 分钟）"）。这些提示在启动时写入，以前没有任何地方负责清除，
+// 流程跑完后还一直挂在页面上 —— 看起来像"还没结束"。
+function clearRunHint() {
+  setStatus("pl-status", "");
+  const rep = $("pf-report");
+  if (rep && /执行中|已提交|启动中/.test(rep.textContent || "")) rep.textContent = "";
+}
+
+// 运行状态一变（推进 / 结束）就同步「论文创作」侧的面板：
+//   · 推进中（justFinished=false）：写作向导十步走（refreshGuide）+ 全流程环节表与题目/盲审摘要
+//     （pfRefresh）+ 选题链路明细（plLoadState）—— 让用户看到实时进度。
+//   · 刚跑完（justFinished=true）：**论文全流程**跑完 → 该任务的选题链路 / 论文链路 / 写作向导
+//     整体归零成「未开始」（resetTaskRun），工作台总览数字与两条链路卡同步归零；
+//     选题链路跑完则只清运行期提示、**保留结果**（文献/精读/问询是用户接着要读的）。
+// 不在对应页签时只做"失效标记"，等切回来由 switchTab / bootWorkbench 补刷，避免白跑请求。
+async function syncAfterRun(justFinished, tid, kind, okFin) {
+  try {
+    if (justFinished) {
+      // 一整轮跑完 → 「论文创作」两个面板 + 工作台整体归零成「未开始」，准备下一篇。
+      // 两个前提，缺一不可：
+      //   · kind === "论文全流程"：只有它跑完才适合归零（产物 Word 终稿已存进「我的论文」）。
+      //     单纯跑「选题链路」时**保留结果** —— 那些文献/精读/问询记录正是用户接下来要读的。
+      //   · okFin：只有**跑成功**才归零。中途失败/被杀时若也清空，用户就看到不到
+      //     "哪个环节 fail 了、为什么"，反而没法排查。
+      if (kind === "论文全流程" && okFin) {
+        // 流程状态归零成「未开始」便于跑下一篇，但**产物刻意保留**：
+        // 论文终稿 + 实验数据 + 脚本 + 图 + 报告仍在磁盘上，等用户下载。
+        await resetTaskRun(tid, { silent: true });
+        pfSaveShow(tid);                      // 跑完弹「保存成果」提示 + 下载按钮
+      } else {
+        clearRunHint();
+      }
+      return;
+    }
+    if (_paneVisible("thesis")) {
+      await refreshGuide();
+      pfRefresh();
+      plLoadState();
+    }
+  } catch (e) { /* 静默：刷新失败不应影响实时监控 */ }
+}
+
+// ---------------- 保存成果（跑完提示下载；不下载则 30 天后自动清除） ----------------
+// 口径（用户定）：论文跑完 → 询问是否下载「实验数据 + 实验脚本 + 论文 + 结果图」；
+//   未下载 → 只保留 30 天，到期自动清除（每条论文显示删除倒计时）；
+//   下载过 → 转长期保留，不再倒计时。倒计时与到期清除的后端在 tasks.py / artifacts.py。
+function pfSaveHide() {
+  const c = $("pf-save");
+  if (c) c.classList.add("hidden");
+}
+// 切换「本次任务」时按该论文的保留状态决定是否展示（已下载/已清除/未跑完 → 收起）
+async function pfSaveSync(tid) {
+  const t = (tid || "").trim() || tkCur();
+  if (!t) { pfSaveHide(); return; }
+  const c = $("pf-save"), b = $("pf-save-body");
+  if (!c || !b) return;
+  let ret = {}, files = [];
+  try {
+    const r = await post("task", { action: "retention", id: t });
+    if (r && r.ok) { ret = r.retention || {}; files = r.files || []; }
+  } catch (e) { /* 静默：取不到就按"没有可下载产物"处理 */ }
+  if (!files.length || ret.cleared_at) {   // 无产物 / 已被清除 → 不占版面
+    pfSaveHide();
+    return;
+  }
+  c.classList.remove("hidden");
+  const title = ((tkFind(t) || {}).title || "（未命名论文）");
+  const isKeep = !!ret.keep;
+  const list = files.map(n => '<code>' + esc(n) + '</code>').join("、");
+  const dlUrl = "/download/artifacts/?task_id=" + encodeURIComponent(t) +
+    "&token=" + encodeURIComponent(getToken());
+  b.innerHTML =
+    '<p class="sec-sub" style="margin:4px 0 10px">论文已跑完。本篇（' + esc(title.slice(0, 48)) + '）可下载成果共 <b>'
+    + files.length + '</b> 个文件：' + list + '</p>'
+    + '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">'
+    + '<a class="run" style="margin-top:0;text-decoration:none;padding:8px 16px;display:inline-block" href="'
+    + dlUrl + '" download>下载成果包（zip）</a>'
+    + '<button class="run ghost" id="pf-save-later" style="margin-top:0">暂不下载</button>'
+    + '<span style="font-size:12px;color:' + (isKeep ? "var(--ok,#0a8)" : "var(--warn,#c60)")
+    + ';align-self:center">'
+    + (isKeep ? "已下载，转长期保留，不再倒计时。"
+              : "若不下载，仅保留 30 天，到期后自动清除；下载后转长期保留。")
+    + '</span></div>'
+    + '<p class="sec-sub" style="margin:10px 0 0">包内含论文终稿（Word / Markdown）、实验中真实跑出的数据、可本地复现的实验脚本、结果图与版式/质量报告，并附 README 说明各文件用途。下载后可脱离本系统长期保存与复现。</p>';
+  const later = $("pf-save-later");
+  if (later) later.addEventListener("click", () => pfSaveHide());
+}
+// 兼容旧调用名（保留语义化入口）
+function pfSaveShow(tid) { return pfSaveSync(tid); }
+
 function renderLive(d) {
   const running = !!d.running, inter = !!d.interrupted;
+  liveAuto(running, inter);
+  // 流程推进（或刚结束）时同步刷新「论文创作」侧的面板：
+  // 写作向导十步走（论文链路会回写）+ 全流程环节表 + 选题链路明细。
+  // 以前只有论文创作页自己的 20s 定时器在刷，刚跑完那一刻看到的还是旧状态 / 像没跑完。
+  // 跑完那一刻（justFinished）另走"整体归零成未开始"的分支，见 syncAfterRun。
+  const _gsig = (d.kind || "") + "|" + (running ? 1 : 0) + "|" +
+    (((d.progress || {}).done) || 0) + "|" + (d.finished_at || "");
+  const justFinished = _liveWasRunning && !running;          // 本帧刚由"运行中"变为"已结束"
+  const _okFin = !!(d.result && d.result.ok);                // 本轮是否**成功**收尾（失败时保留现场供排查）
+  if (_gsig !== _liveGuideSig || justFinished) {
+    _liveGuideSig = _gsig;
+    syncAfterRun(justFinished, d.task_id, d.kind, _okFin);
+  }
+  _liveWasRunning = running;
   const pct = ((d.progress || {}).percent) || 0;
   const cur = d.current || "";
   const head = (d.kind || "全流程") + (d.title ? "：" + d.title : "");
@@ -3276,10 +3926,15 @@ function renderLive(d) {
     $("live-title").textContent = running ? head : (d.finished_at ? "最近一次运行：" + head : "当前没有正在执行的任务");
   }
   if ($("live-meta")) {
+    // 「盲审轮次」是**某一篇论文**的属性，不是运行状态的一部分：只有在真有运行
+    // （进行中 / 已中断）时才在监控面板显示。空闲时 d.pf_round 取到的是「当前任务」
+    // 的残留数字，会让空转的面板看起来像还在跑——所以空闲一律不显示，
+    // 历史论文的轮次改由「工作总览 → 论文盲审轮次」卡片承载。
+    const showRound = (running || inter) && d.pf_round;
     $("live-meta").innerHTML = (running ? '<span class="live-dot on"></span>运行中'
       : inter ? '<span class="live-dot err"></span>已中断（进程可能被终止）'
       : '<span class="live-dot off"></span>空闲') +
-      (d.pf_round ? '<br>盲审轮次：' + d.pf_round + (d.pf_scores && d.pf_scores.length ? '（均分 ' + d.pf_scores.join(" → ") + '）' : '') : '') +
+      (showRound ? '<br>盲审轮次：' + d.pf_round + (d.pf_scores && d.pf_scores.length ? '（均分 ' + d.pf_scores.join(" → ") + '）' : '') : '') +
       (d.updated_at ? '<br>更新于 ' + esc(d.updated_at) : '');
   }
   if ($("live-now")) {
@@ -3338,118 +3993,69 @@ function renderLive(d) {
 
 
 // ================================================================
-// 内置技能（内置思考方向）
+// 质量门禁体检（六项确定性检查）
+// 说明：原「内置思考方向／内置技能」独立页（data-tab=builtin）已在 v1.12.0 并入
+// 论文全流程（技能前置注入 + 确定性门禁），因此体检的唯一界面入口就落在论文创作页。
+// 六项检查与后端 builtin.gate_report 的键一一对应，不看模型脸色。
 // ================================================================
-let _biLoaded = false, _biBound = false;
-async function bootBuiltin() {
-  if (!_biBound && $("bi-gate")) { _biBound = true; $("bi-gate").addEventListener("click", biGate); }
-  const r = await post("builtin", { action: "state" });
-  if (!r || !r.ok) { if ($("bi-list")) $("bi-list").innerHTML = '<p class="chat-hint">加载失败</p>'; return; }
-  renderBuiltinReadiness(r.readiness);
-  if (_biLoaded) return;
-  _biLoaded = true;
-  if ($("bi-meta")) $("bi-meta").innerHTML = renderMarkdown((r.meta_principles || []).map(x => "- " + x).join("\n"));
-  renderBuiltinWorkflow(r.workflow);
-  renderBuiltinBoundaries(r.boundaries);
-  renderBuiltinCatalog(r.catalog);
-  if ($("bi-list")) {
-    $("bi-list").innerHTML = "<h3 style='margin:12px 0 6px'>内置技能 " + (r.count || 0) + " 条</h3>" +
-      (r.skills || []).map(s =>
-        '<div class="card"><h3 style="margin-top:0">' + esc(s.name) +
-        ' <span style="font-weight:400;color:var(--muted);font-size:12px">' + esc(s.stage || "") + '</span></h3>' +
-        '<p style="font-size:12px;color:var(--muted);margin:0 0 8px">触发条件：' + esc(s.description || "") + '</p>' +
-        '<p style="margin:0 0 8px"><b>铁律：</b>' + esc(s.iron_law || "") + '</p>' +
-        '<div class="md"><b>必做：</b><ul>' + (s.steps || []).map(x => "<li>" + esc(x) + "</li>").join("") + '</ul>' +
-        '<b>红线（出现即判不合格）：</b><ul>' + (s.red_flags || []).map(x => "<li>" + esc(x) + "</li>").join("") + '</ul>' +
-        '<b>常见借口与反驳：</b><ul>' + (s.rationalizations || []).map(p => "「" + esc(p[0]) + "」→ " + esc(p[1])).map(x => "<li>" + x + "</li>").join("") + '</ul></div></div>'
-      ).join("");
-  }
+const PF_GATES = [
+  ["hygiene", "正文卫生 artifact-hygiene"],
+  ["numbers", "数字溯源 evidence-first"],
+  ["plan", "占位符 no-placeholder-plan"],
+  ["refs", "引用可溯源 refs-traceable"],
+  ["figures", "图表可溯源 figure-integrity"],
+  ["degenerate", "结果有效性 evidence-first"],
+];
+let _pfGateBound = false;
+function pfGateBind() {
+  if (_pfGateBound || !$("pf-gate")) return;
+  _pfGateBound = true;
+  $("pf-gate").addEventListener("click", pfGate);
 }
-async function biGate() {
-  setStatus("bi-status", "门禁体检中（占位符 / 数字溯源 / 正文污染 / 引用 / 图表，纯确定性检查）…");
+function _pfGateLine(t, o) {
+  const p = ["### " + t + " " + (o.ok ? "✅ 通过" : "⚠️ 待处理"), "", o.note || ""];
+  if (o.headers && o.headers.length) p.push("", "版式标记混入：" + o.headers.map(x => "`" + x.replace(/\n/g, " ") + "`").join(" / "));
+  if (o.author_placeholders && o.author_placeholders.length) p.push("", "作者/单位占位符：`" + o.author_placeholders.join("`、`") + "`");
+  if (o.en_abstract_cjk) p.push("", "英文摘要段混入中文 " + o.en_abstract_cjk + " 字（中英混排）");
+  if (o.hits && o.hits.length) p.push("", "命中：`" + o.hits.join("`、`") + "`");
+  if (o.unsourced && o.unsourced.length) p.push("", "无来源数字 " + o.unsourced.length + " 个（池 " + (o.pool_size || 0) + " 个，共查 " + (o.total_numbers || 0) + " 处），例：`" + o.unsourced.slice(0, 12).join("`、`") + "`");
+  if (o.orphan && o.orphan.length) p.push("", "只列不引的条目：" + o.orphan.length + " 条（" + o.orphan.slice(0, 12).join("、") + "）");
+  if (o.no_link) p.push("", "无链接/DOI 的条目：" + o.no_link + " 条");
+  if (o.missing && o.missing.length) p.push("", "缺失图文件：`" + o.missing.join("`、`") + "`");
+  if (o.dup_titles && o.dup_titles.length) p.push("", "重复标题：" + o.dup_titles.join("、"));
+  if (o.metrics && Object.keys(o.metrics).length) p.push("", "实测指标：" + Object.keys(o.metrics).map(k => k + "=" + o.metrics[k]).join("、"));
+  return p.join("\n");
+}
+async function pfGate() {
+  setStatus("pf-gate-status", "门禁体检中（正文卫生 / 数字溯源 / 占位符 / 引用 / 图表 / 结果有效性）…");
   const r = await post("builtin", { action: "gate" });
-  if (!r || !r.ok) { setStatus("bi-status", (r && r.error) || "体检失败", "err"); return; }
+  if (!r || !r.ok) { setStatus("pf-gate-status", (r && r.error) || "体检失败", "err"); return; }
   const g = r.gate || {};
-  renderBuiltinReadiness(r.readiness);
-  const line = (t, o) => "### " + t + " " + (o.ok ? "✅ 通过" : "⚠️ 待处理") + "\n\n" + (o.note || "") +
-    (o.hits && o.hits.length ? "\n\n命中：`" + o.hits.join("、") + "`" : "") +
-    (o.unsourced && o.unsourced.length ? "\n\n无来源数字：`" + o.unsourced.join("、") + "`" : "") +
-    (o.missing && o.missing.length ? "\n\n缺失图文件：`" + o.missing.join("、") + "`" : "") +
-    (o.dup_titles && o.dup_titles.length ? "\n\n重复标题：" + o.dup_titles.join("、") : "");
-  if ($("bi-gate-out")) {
-    $("bi-gate-out").innerHTML = renderMarkdown([
-      line("正文卫生 artifact-hygiene", g.hygiene || {}),
-      line("数字溯源 evidence-first", g.numbers || {}),
-      line("占位符 no-placeholder-plan", g.plan || {}),
-      line("引用可溯源 refs-traceable", g.refs || {}),
-      line("图表可溯源 figure-integrity", g.figures || {})].join("\n\n"));
+  const rd = r.readiness || {};
+  const bad = PF_GATES.filter(kv => !(g[kv[0]] || {}).ok);
+  const okAll = !bad.length;
+  const co = r.consistency || {};
+  const head = [
+    "## 质量门禁体检" + (r.task_id ? "（任务 " + r.task_id + "）" : ""),
+    "",
+    (co.applicable && !co.ok ? "**⛔ 产物一致性异常**：" + co.note
+      + "　（请确认本任务目录下是否混入了历史产物，详见 `data/paperflow/" + r.task_id + "/`）\n" : ""),
+    "**结论**：" + (okAll ? "六项全部通过" : "有 " + bad.length + " 项待处理 —— "
+      + bad.map(kv => kv[1].split(" ")[0]).join("、")),
+    "",
+    "**体检对象**：`" + (r.source_file || "—") + "`"
+      + (co.applicable ? "　产物一致性：" + (co.ok ? "✅ 通过" : "⚠️ 异常") : ""),
+    "",
+    "**前置门槛**：" + (rd.ok ? "已满足" : "未满足")
+      + "（文献池 " + (rd.refs || 0) + " 篇 / 问询 " + (rd.rounds || 0) + " 轮；要求 ≥"
+      + (rd.min_refs || 10) + " 篇、≥" + (rd.min_rounds || 7) + " 轮）"
+      + (rd.ok ? "" : " —— " + (rd.note || "")),
+  ].join("\n");
+  if ($("pf-gate-out")) {
+    $("pf-gate-out").innerHTML = renderMarkdown(head + "\n\n"
+      + PF_GATES.map(kv => _pfGateLine(kv[1], g[kv[0]] || {})).join("\n\n"));
   }
-  const okAll = ["hygiene", "numbers", "plan", "refs", "figures"]
-    .every(k => (g[k] || {}).ok);
-  setStatus("bi-status", okAll ? "五项全部通过" : "有项目待处理（详见下方）", okAll ? "ok" : "warn");
-}
-
-// —— 六步工作流 / 前置门槛 / AI 边界 / 外部 Skill 清单（只读展示）——
-function renderBuiltinWorkflow(w) {
-  if (!$("bi-flow")) return;
-  if (!w || !(w.steps || []).length) { $("bi-flow").innerHTML = '<p class="chat-hint">（暂无）</p>'; return; }
-  const head = w.source ? '<p class="chat-hint">来源：' + esc(w.source) + '｜主张：' + esc(w.thesis || "") + '</p>' : "";
-  const rows = (w.steps || []).map(s =>
-    '<div class="card" style="box-shadow:none;border:1px solid var(--border);margin:0 0 8px">' +
-    '<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px">' +
-      '<span class="chip" style="flex:0 0 auto">' + s.no + '</span>' +
-      '<b>' + esc(s.name) + '</b>' +
-      (s.stage ? '<span style="font-weight:400;color:var(--muted);font-size:12px">' + esc(s.stage) + '</span>' : "") +
-    '</div>' +
-    '<div class="md" style="font-size:13px">' +
-      '<div><b>AI 做什么：</b>' + esc(s.ai || "") + '</div>' +
-      '<div><b>人做什么：</b>' + esc(s.human || "") + '</div>' +
-      '<div><b>关键要求：</b>' + esc(s.key || "") + '</div>' +
-    '</div>' +
-    ((s.skills || []).length
-      ? '<div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">' +
-        s.skills.map(k => '<span class="chip">' + esc(k) + '</span>').join("") + '</div>'
-      : "") +
-    '</div>').join("");
-  $("bi-flow").innerHTML = head + rows +
-    (w.final_note ? '<p class="chat-hint">' + esc(w.final_note) + '</p>' : "");
-}
-
-function renderBuiltinReadiness(rd) {
-  if (!$("bi-ready") || !rd) return;
-  const badge = rd.ok ? '<span style="color:var(--ok)">✅ 满足</span>'
-    : '<span style="color:var(--warn)">⚠️ 未满足</span>';
-  $("bi-ready").innerHTML = '<p><b>前置门槛</b> ' + badge + '　' + esc(rd.note || "") + '</p>' +
-    '<div class="md" style="font-size:13px">' +
-      '<div>文献池：<b>' + (rd.refs || 0) + '</b> 篇　（要求 ≥ ' + (rd.min_refs || 10) + ' 篇）</div>' +
-      '<div>问询轮次：<b>' + (rd.rounds || 0) + '</b> 轮　（要求 ≥ ' + (rd.min_rounds || 7) + ' 轮）</div>' +
-    '</div>' +
-    '<p class="chat-hint">进入 idea / 写作之前必须满足：先把最相关的 10–20 篇论文读透；一个 idea 至少扛过 7 轮追问。</p>';
-}
-
-function renderBuiltinBoundaries(b) {
-  if (!$("bi-bounds") || !b) return;
-  const sec = (t, arr) => (arr || []).length
-    ? '<p style="margin:8px 0 4px"><b>' + t + '</b></p><ul>' + arr.map(x => "<li>" + esc(x) + "</li>").join("") + '</ul>'
-    : "";
-  $("bi-bounds").innerHTML = sec("硬红线（自律，不得越过）", b.hard_lines) +
-    sec("AI 的边界（作者表态）", b.boundaries) +
-    sec("要避开的三个通病（现有教程）", b.anti_patterns);
-}
-
-function renderBuiltinCatalog(c) {
-  if (!$("bi-catalog") || !c) return;
-  const head = c.install_philosophy ? '<p class="chat-hint">' + esc(c.install_philosophy) + '</p>' : "";
-  const tag = a => a === "overlap" ? '<span class="chip">平台已内置替代</span>'
-    : (a === "reference" ? '<span class="chip">参考安装</span>' : "");
-  const groups = (c.groups || []).map(g =>
-    '<p style="margin:10px 0 4px"><b>' + esc(g.name) + '</b></p><ul>' +
-    (g.items || []).map(it =>
-      "<li><b>" + esc(it.name) + "</b>" + (it.app ? "　" + tag(it.app) : "") +
-      "<br><span style='font-size:12px;color:var(--muted)'>" + esc(it.note || "") +
-      (it.for ? "　｜适用：" + esc(it.for) : "") + "</span></li>").join("") + '</ul>').join("");
-  $("bi-catalog").innerHTML = head + groups +
-    '<p class="chat-hint">说明：标「平台已内置替代」的条目，破晓已用自身实现覆盖（不必再装）；标「参考安装」的按需自选。</p>';
+  setStatus("pf-gate-status", okAll ? "六项全部通过" : "有 " + bad.length + " 项待处理（详见下方）", okAll ? "ok" : "warn");
 }
 
 
@@ -3457,10 +4063,70 @@ function renderBuiltinCatalog(c) {
 // 工作台（总览）
 // ================================================================
 let _wbLoaded = false;
+// 工作台「论文任务历史」：列出每篇论文（题目/类型/创建/跑完/状态/得分/目标期刊），可点击切换
+function renderWbTasks(d) {
+  const box = $("wb-task-list");
+  if (!box) return;
+  const rows = (d && d.tasks) || tkItems();
+  if (!rows.length) {
+    box.innerHTML = '<p class="chat-hint">还没有论文任务。到「论文创作」填研究方向或题目，点「开始全流程」即会创建第一篇。</p>';
+    return;
+  }
+  const STC = { done: "var(--ok)", active: "var(--accent)", aborted: "var(--warn)" };
+  box.innerHTML = '<table class="tbl"><tr><th>题目 / 方向</th><th>输入类型</th><th>模型</th><th>创建</th>'
+    + '<th>跑完时间</th><th>状态</th><th>盲审得分</th><th>目标期刊</th><th>投稿分析</th><th></th></tr>'
+    + rows.map(t =>
+      '<tr><td>' + (t.current ? '<span class="chip" style="margin-right:6px">当前</span>' : "")
+      + esc((t.title || "（未命名论文）").slice(0, 66))
+      + (t.direction && t.input_type === "direction" ? '<div style="font-size:11px;color:var(--muted);margin-top:2px">方向：' + esc(t.direction.slice(0, 40)) + '</div>' : "")
+      + '</td>'
+      + '<td>' + (t.input_type === "direction" ? "研究方向" : "完整题目") + '</td>'
+      + '<td>' + esc(t.model_name || "—") + '</td>'
+      + '<td>' + esc(t.created || "—") + '</td>'
+      + '<td>' + esc(t.finished || "—") + '</td>'
+      + '<td style="color:' + (STC[t.status] || "var(--muted)") + '">' + esc(t.status_label || "—") + '</td>'
+      + '<td>' + (t.score != null ? '<b>' + t.score + '</b>' : "—") + '</td>'
+      + '<td>' + esc(t.target_journal || "—") + '</td>'
+      + '<td>' + (t.journal_analysis ? '<span class="tag">已生成</span>' : (t.journal_analysis_ts ? "—" : "—")) + '</td>'
+      + '<td>' + (t.current ? "" : '<button class="btn-mini" data-ac="tk-switch" data-id="' + esc(t.id) + '">切换到该论文</button>')
+      + ' <button class="btn-mini danger" data-ac="tk-del" data-id="' + esc(t.id) + '">删除</button></td></tr>').join("")
+    + '</table>'
+    + '<p class="chat-hint">切换任务后，本页的流程环节、文献检索/精读记录、「我的论文」都会显示该论文的数据。'
+    + '删除任务只移除该论文的流程状态，不影响「我的论文」里已入库的 Word。</p>';
+}
+if ($("wb-task-list")) $("wb-task-list").addEventListener("click", async (ev) => {
+  const b = ev.target.closest("button.btn-mini");
+  if (!b) return;
+  const id = b.dataset.id;
+  if (b.dataset.ac === "tk-switch") {
+    await switchTask(id, async () => {
+      _wbLoaded = false;
+      await bootWorkbench(true);
+      flash("已切换到该论文任务");
+    });
+    return;
+  }
+  if (b.dataset.ac === "tk-del") {
+    const t = tkFind(id) || {};
+    if (!confirm("确认删除论文任务「" + (t.title || id).slice(0, 40) + "」？\n\n"
+      + "将移除该论文的选题/实验/论文流程状态与缓存；「我的论文」里已生成的 Word 终稿不会被删除。")) return;
+    const r = await post("task", { action: "del", id });
+    if (!r || !r.ok) { flash((r && r.error) || "删除失败"); return; }
+    _TK_LIST = r.items || []; _TK_CUR = (r.items || []).filter(x => x.current).map(x => x.id)[0] || "";
+    _wbLoaded = false;
+    await bootWorkbench(true);
+    flash("已删除该论文任务");
+  }
+});
+if ($("wb-record")) $("wb-record").addEventListener("click", () =>
+  showPipelineRecords("wb-record-status", "wb-record-out", "wb-record-md", "wb-record-task"));
+if ($("wb-record-task")) $("wb-record-task").addEventListener("change", () =>
+  showPipelineRecords("wb-record-status", "wb-record-out", "wb-record-md", "wb-record-task"));
+
 async function bootWorkbench(force) {
   startLive();
   if (_wbLoaded && !force) return;
-  const box = $("wb-cards"), st = $("wb-stages");
+  const box = $("wb-cards-body"), stT = $("wb-stages-topic"), stP = $("wb-stages-paper");
   const r = await post("workbench", { action: "overview" });
   if (!r || !r.ok) {
     if (box) box.innerHTML = '<p class="chat-hint">加载失败：' + esc((r && r.error) || "") + "</p>";
@@ -3468,6 +4134,10 @@ async function bootWorkbench(force) {
   }
   _wbLoaded = true;
   const d = r.data || {};
+  _TK_LIST = d.tasks || _TK_LIST;
+  _TK_CUR = d.current_task || _TK_CUR;
+  renderWbTasks(d);
+  tkSyncSelects(_TK_CUR);
   if (box) {
     const card = (label, value, sub) =>
       '<div class="card" style="flex:1;min-width:150px;margin:0;padding:14px 16px">' +
@@ -3476,46 +4146,86 @@ async function bootWorkbench(force) {
       (sub ? '<div style="color:var(--muted);font-size:11px;margin-top:2px">' + esc(sub) + "</div>" : "") +
       "</div>";
     const g = d.guide || {};
-    box.innerHTML = '<h3 style="margin-top:0">工作总览</h3>' +
-      '<div style="display:flex;gap:10px;flex-wrap:wrap">' +
+    box.innerHTML =
       card("我的待办", d.bpm_todo || 0, "流程中心处理") +
       card("进行中流程", d.bpm_running || 0, "我发起的") +
       card("论文引导", (g.done || 0) + " / 10", "已完成的阶段") +
       card("全流程环节", d.pipeline_done + " / " + d.pipeline_total, "选题全流程") +
-      card("论文盲审轮次", d.pf_round || 0, d.pf_done ? "已达标" : (d.pf_round ? "迭代中" : "未开始")) +
-      "</div>";
+      card("论文盲审轮次", d.pf_round || 0, d.pf_done ? "已达标" : (d.pf_round ? "迭代中" : "未开始"));
   }
-  if (st) {
-    const rows = [];
-    (d.pipeline_stages || []).forEach(x => rows.push({ name: x.name, status: x.status, note: (x.note || x.error || "").slice(0, 90), grp: "选题链路" }));
-    (d.pf_stages || []).forEach(x => rows.push({ name: x.name, status: x.status, note: (x.note || x.error || "").slice(0, 90), grp: "论文链路" }));
-    const meta = { ok: ["完成", "var(--ok)"], warn: ["注意", "var(--warn)"], blocked: ["受阻", "var(--err)"], fail: ["失败", "var(--err)"], skip: ["跳过", "var(--muted)"], todo: ["待开始", "var(--muted)"] };
-    // 按链路分组，渲染成带状态圆点与颜色高亮的阶段卡片（更直观、更"酷炫"）
-    const groups = [["选题链路", "选题 → 调研 → 问询定题"], ["论文链路", "实验 → 论文 → 盲审 → 查重 → 终稿"]];
-    const byGrp = {};
-    groups.forEach(g => byGrp[g[0]] = []);
-    rows.forEach(r => { if (byGrp[r.grp]) byGrp[r.grp].push(r); });
-    let html = "";
-    groups.forEach(([gname, gsub]) => {
-      const items = byGrp[gname] || [];
-      if (!items.length) return;
-      html += '<div style="margin-top:14px"><div style="display:flex;align-items:baseline;gap:8px;margin-bottom:8px">' +
-        '<span style="font-weight:700;font-size:13px;color:var(--text)">' + esc(gname) + '</span>' +
-        '<span style="font-size:11.5px;color:var(--muted)">' + esc(gsub) + '</span></div>';
-      html += '<div style="display:flex;flex-direction:column;gap:6px">';
-      items.forEach(r => {
-        const m = meta[r.status] || ["进行中", "var(--accent)"];
-        const runCls = r.status === "run" ? "live-step run" : "live-step " + (r.status === "ok" ? "ok" : (r.status === "fail" || r.status === "blocked" ? "fail" : ""));
-        html += '<div class="' + runCls + '" style="background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:9px 12px;align-items:center">' +
-          '<span class="st" style="width:auto;min-width:52px;color:' + m[1] + '">' + esc(m[0]) + '</span>' +
-          '<span class="nm">' + esc(r.name) + '</span>' +
-          (r.note ? '<span class="note" style="flex:1;text-align:right;min-width:120px">' + esc(r.note) + '</span>' : "") +
-          '</div>';
-      });
-      html += '</div></div>';
+  // —— 两条链路拆成两张置顶的折叠卡（默认折叠，折叠态仍显示完成度徽标）——
+  // 「全是待开始」＝这一轮压根还没动过 → 不铺一整张空表，直接给提示（与「论文创作」页的
+  // "未开始"口径一致：没有进度就不摆进度）。只要有一个环节动过，就照常铺全表
+  // （这样"下一个环节是什么"仍然看得见）。
+  const allTodo = rs => !(rs || []).length || rs.every(x => !x.status || x.status === "todo");
+  const rowsT = allTodo(d.pipeline_stages) ? []
+    : (d.pipeline_stages || []).map(x => ({ name: x.name, status: x.status, note: (x.note || x.error || "").slice(0, 90) }));
+  const rowsP = allTodo(d.pf_stages) ? []
+    : (d.pf_stages || []).map(x => ({ name: x.name, status: x.status, note: (x.note || x.error || "").slice(0, 90) }));
+  if (stT) stT.innerHTML = rowsT.length ? wbStageRows(rowsT)
+    : '<p class="chat-hint">暂无选题链路记录。到「论文创作」页执行「一键选题」，这里会实时显示选题 → 调研 → 问询定题每一步。</p>';
+  if (stP) stP.innerHTML = rowsP.length ? wbStageRows(rowsP)
+    : '<p class="chat-hint">暂无论文链路记录。到「论文创作」页执行「开始全流程（论文）」，这里会显示实验 → 初稿 → 盲审 → 终稿全过程。</p>';
+  wbChainSub("wb-chain-topic-sub", "选题 → 调研 → 问询定题", rowsT);
+  wbChainSub("wb-chain-paper-sub", "实验 → 论文初稿 → 盲审 → 查重 → 终稿", rowsP);
+  bindFolds();
+}
+
+// 链路卡折叠态徽标：折叠后仍能看到完成度 / 当前环节
+function wbChainSub(id, base, rows) {
+  const el = $(id);
+  if (!el) return;
+  if (!rows.length) { el.textContent = base; return; }
+  const done = rows.filter(x => x.status === "ok" || x.status === "skip").length;
+  const running = rows.find(x => x.status === "run");
+  const bad = rows.find(x => x.status === "fail" || x.status === "blocked");
+  let tag, cls;
+  if (running) { tag = "进行中：" + running.name; cls = "run"; }
+  else if (bad) { tag = (bad.status === "blocked" ? "受阻：" : "失败：") + bad.name; cls = "err"; }
+  else if (done >= rows.length) { tag = "全部完成"; cls = "ok"; }
+  else if (!done) { tag = "未开始"; cls = ""; }     // 一个环节都还没动 → 中性灰点，别写成"待继续"（看着像跑过一半）
+  else { tag = "待继续"; cls = "warn"; }
+  el.innerHTML = esc(base) + '<span class="cd-badge ' + cls + '"><span class="d"></span>' +
+    done + "/" + rows.length + " 完成 · " + esc(tag) + "</span>";
+}
+
+// 单条链路的阶段行（卡片头已表达分组，这里只渲染行）
+function wbStageRows(items) {
+  const meta = { ok: ["完成", "var(--ok)"], warn: ["注意", "var(--warn)"], blocked: ["受阻", "var(--err)"], fail: ["失败", "var(--err)"], skip: ["跳过", "var(--muted)"], todo: ["待开始", "var(--muted)"] };
+  let html = '<div style="display:flex;flex-direction:column;gap:6px">';
+  items.forEach(r => {
+    const m = meta[r.status] || ["进行中", "var(--accent)"];
+    const runCls = r.status === "run" ? "live-step run" : "live-step " + (r.status === "ok" ? "ok" : (r.status === "fail" || r.status === "blocked" ? "fail" : ""));
+    html += '<div class="' + runCls + '" style="background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:9px 12px;align-items:center">' +
+      '<span class="st" style="width:auto;min-width:52px;color:' + m[1] + '">' + esc(m[0]) + '</span>' +
+      '<span class="nm">' + esc(r.name) + '</span>' +
+      (r.note ? '<span class="note" style="flex:1;text-align:right;min-width:120px">' + esc(r.note) + '</span>' : "") +
+      '</div>';
+  });
+  return html + "</div>";
+}
+
+// —— 通用折叠：药丸按钮切换所属卡片的 is-collapsed ——
+function setCardCollapsed(card, on) {
+  if (!card) return;
+  on = !!on;
+  card.classList.toggle("is-collapsed", on);
+  const btn = card.querySelector(".fold-btn");
+  if (btn) {
+    btn.setAttribute("aria-expanded", on ? "false" : "true");
+    const t = btn.querySelector(".fold-txt");
+    if (t) t.textContent = on ? "展开" : "收起";
+  }
+}
+function bindFolds(root) {
+  (root || document).querySelectorAll(".fold-btn[data-fold]").forEach(btn => {
+    if (btn._fb) return;
+    btn._fb = true;
+    btn.addEventListener("click", ev => {
+      ev.stopPropagation();
+      const card = btn.closest(".card");
+      if (!card) return;
+      setCardCollapsed(card, !card.classList.contains("is-collapsed"));
     });
-    st.innerHTML = rows.length
-      ? html
-      : '<p class="chat-hint">暂无进行中的流程。从「论文」页一键贯通全流程（选题 → 实验 → 论文 → 查重 → Word 入库）。</p>';
-  }
+  });
 }

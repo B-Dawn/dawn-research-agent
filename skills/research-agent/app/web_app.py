@@ -20,6 +20,7 @@ import re
 import sys
 import tempfile
 import time
+import urllib.parse
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -48,6 +49,8 @@ import paperflow  # noqa: E402  论文全流程（问询→实验训练→论文
 import builtin  # noqa: E402  内置思考方向（内置技能 + 确定性门禁）
 import runlog  # noqa: E402  运行状态与事件流（实时监控）
 import agent  # noqa: E402  智能体内核（规划→工具调用→观察→反思，ReAct/Plan-Execute/Reflection）
+import tasks  # noqa: E402  论文任务档案（多论文隔离：每篇论文一份独立状态，历史可切换）
+import artifacts  # noqa: E402  论文产物：打包下载 + 到期待清除（未下载保留 30 天，带删除倒计时）
 
 # 服务端内存：保存最近一次检索结果，供「对比矩阵」直接使用
 _LAST_SEARCH = {"query": "", "records": []}
@@ -57,7 +60,7 @@ ADMIN_ONLY_APIS = ("model_set", "model_profiles")
 
 STATIC_DIR = HERE
 INDEX_FILE = os.path.join(STATIC_DIR, "index.html")
-APP_VERSION = "1.12.0"  # 版本号唯一来源：改这里，页面（标题/登录页/侧栏）自动同步
+APP_VERSION = "1.15.4"  # 版本号唯一来源：改这里，页面（标题/登录页/侧栏）自动同步
 APPJS_FILE = os.path.join(STATIC_DIR, "app.js")
 
 
@@ -87,6 +90,25 @@ def _to_float(v):
         return float(str(v).strip())
     except Exception:
         return None
+
+
+def _qs(path):
+    """解析 GET 查询串（token 里可能有特殊字符，交给标准库解码）。"""
+    try:
+        return {k: (v[0] if v else "")
+                for k, v in urllib.parse.parse_qs(urllib.parse.urlparse(path).query).items()}
+    except Exception:
+        return {}
+
+
+def _decorate_retention(by, rows):
+    """给任务行补上「删除倒计时」信息（30 天保留 / 已下载长期保留 / 已清除）。"""
+    for r in rows or []:
+        try:
+            r["retention_info"] = artifacts.retention_info(by, r.get("id") or "")
+        except Exception:
+            r["retention_info"] = {}
+    return rows
 
 
 # ---------------------------------------------------------------- 业务接口
@@ -362,7 +384,7 @@ def _profile_md():
 
 
 def api_model_status(params):
-    return {"ok": True, **model.status()}
+    return {"ok": True, **model.status(), **model.degrade_info()}
 
 
 def api_model_set(params):
@@ -391,6 +413,19 @@ def api_model_profiles(params):
     if act == "activate":
         ok, res = model.activate_profile(params.get("id") or "")
         return {"ok": ok, "status": model.status()} if ok else {"ok": False, "error": res}
+    if act == "set_fallback":
+        ok, res = model.set_fallback(params.get("id") or "")
+        return {"ok": ok, "status": model.status(), **model.degrade_info()} if ok else \
+               {"ok": False, "error": res}
+    if act == "degrade":
+        # 手动立即降级到备用模型
+        ok, info = model.degrade_now(params.get("reason") or "手动降级")
+        return {"ok": ok, "info": info, "status": model.status(), **model.degrade_info()} if ok else \
+               {"ok": False, "error": info.get("msg", "降级失败")}
+    if act == "restore":
+        ok, res = model.activate_profile((model.degrade_info().get("degrade") or {}).get("from_id") or "")
+        return {"ok": ok, "status": model.status(), **model.degrade_info()} if ok else \
+               {"ok": False, "error": res}
     if act == "del":
         ok, res = model.del_profile(params.get("id") or "")
         return {"ok": ok, "status": model.status()} if ok else {"ok": False, "error": res}
@@ -1222,6 +1257,217 @@ def api_bpm(params):
     return {"ok": False, "error": "未知操作 %s" % action}
 
 
+def api_task(params):
+    """论文任务档案 —— 多论文隔离的统一入口。
+
+    每个任务 = 一篇独立论文（自己的选题状态、论文全流程状态、缓存、模型、时间与得分），
+    跑新论文不再覆盖旧论文；历史任务全部保留，可随时切回去继续跑。
+
+    action:
+      list     列出全部任务（题目 / 创建时间 / 完成时间 / 状态 / 盲审得分 / 目标期刊）
+      current  取当前任务
+      new      新建任务档案并切为当前
+      switch   切换当前任务
+      patch    更新元数据（题目 / 目标期刊 / 状态 / 备注 / 得分）
+      del      删除任务
+      meta     取某任务的完整元数据 + 关键统计（供工作台/记录页展示）
+    """
+    act = (params.get("action") or "list").strip()
+    by = _who(params)
+    tasks.ensure(by)
+    if act == "list":
+        rows = _decorate_retention(by, tasks.items(by))
+        return {"ok": True, "items": rows, "current": tasks.cur(by),
+                "summary": tasks.summary(by)}
+    if act == "current":
+        return {"ok": True, "task": tasks.get(by), "current": tasks.cur(by)}
+    if act == "new":
+        t = tasks.create(by, {
+            "title": (params.get("title") or "").strip()[:160] or "（新论文任务）",
+            "input_type": (params.get("input_type") or "direction").strip(),
+            "direction": (params.get("direction") or "")[:300],
+            "model_id": params.get("model_id") or "",
+            "model_name": params.get("model_name") or "",
+            "target_journal": params.get("target_journal") or ""})
+        return {"ok": True, "task": t, "items": tasks.items(by), "current": t["id"],
+                "summary": tasks.summary(by)}
+    if act == "switch":
+        r = tasks.switch(by, (params.get("id") or params.get("task_id") or "").strip())
+        r["items"] = tasks.items(by)
+        r["summary"] = tasks.summary(by)
+        return r
+    if act == "patch":
+        tid = tasks.resolve(by, params.get("id") or params.get("task_id"))
+        row = tasks.patch(by, tid, {k: params.get(k) for k in
+                                    ("title", "target_journal", "status", "note", "score")
+                                    if params.get(k) is not None})
+        return {"ok": True, "task": row, "items": tasks.items(by)}
+    if act == "del":
+        return tasks.delete(by, (params.get("id") or params.get("task_id") or "").strip())
+    if act == "meta":
+        tid = tasks.resolve(by, params.get("id") or params.get("task_id"))
+        tk = tasks.get(by, tid)
+        pst = pipeline.state(by, tid)
+        pfst = paperflow.state(by, tid)
+        pcd = pipeline._u(by, tid).get("cache") or {}
+        pfcd = paperflow._u(by, tid).get("cache") or {}
+        return {"ok": True, "task": tk,
+                "retention": artifacts.retention_info(by, tid),
+                "files": [n for n, _ in artifacts.collect(by, tid)],
+                "pipeline": {"direction": pst.get("direction"), "query": pst.get("query"),
+                             "topic": (pst.get("topic") or {}).get("topic")
+                             if isinstance(pst.get("topic"), dict) else pst.get("topic"),
+                             "n_records": len(pcd.get("records") or []),
+                             "stages": pst.get("stages")},
+                "paperflow": {"topic": pfst.get("topic"), "scores": pfst.get("scores") or [],
+                              "done": pfst.get("done"), "round": pfst.get("round"),
+                              "mypaper_id": pfst.get("mypaper_id"),
+                              "n_refs": len(pfcd.get("refs") or []),
+                              "n_figures": len(pfcd.get("figures") or [])}}
+    if act == "retention":
+        tid = tasks.resolve(by, params.get("id") or params.get("task_id"))
+        return {"ok": True, "task_id": tid, "retention": artifacts.retention_info(by, tid),
+                "files": [n for n, _ in artifacts.collect(by, tid)]}
+    if act == "purge":
+        # 手动立即清除某篇论文的产物（保留任务记录，写墓碑）—— 与到期自动清除同一路径
+        tid = tasks.resolve(by, params.get("id") or params.get("task_id"))
+        return {"ok": True, "cleared": artifacts.clear_task(by, tid, reason="用户手动清除"),
+                "items": _decorate_retention(by, tasks.items(by))}
+    return {"ok": False, "error": "未知操作 %s" % act}
+
+
+# ---------------------------------------------------------------- AI 投稿选中率分析
+_SUBMIT_RATE_SYS = (
+    "你是一位长期为 SCI/EI 期刊与会议审稿、并指导过大量投稿的资深研究者。"
+    "用户会给你一篇论文的题目、摘要/要点、创新点，以及一个**目标期刊/会议**。"
+    "请基于这些材料，对该论文投中该目标期刊的**选中率（录用概率）**做一次严肃、诚实、可执行的评估。\n"
+    "硬性要求：\n"
+    "1. 概率必须给出区间（如 25%–35%）并说明理由，**不要给空泛的好话**；若材料不足以判断，明确指出缺什么证据。\n"
+    "2. 必须区分『期刊侧的匹配度』（scope 吻合、创新性门槛、方法与实验强度、写作与图表规范）与"
+    "『论文侧的短板』（实验规模、基线、统计显著性、可复现性、英文表达）。\n"
+    "3. 涉及期刊的影响因子、分区、审稿周期等信息，若不确定必须标注【需核实】，不得编造具体数字。\n"
+    "4. 改进建议要具体到「改哪一段/补哪个实验/换哪个指标」，不要写‘加强创新性’这类废话。\n"
+    "只输出 Markdown，结构如下：\n"
+    "## 结论（选中率区间 + 一句话判断）\n"
+    "## 期刊匹配度（逐项打分 1-5：Scope / 创新门槛 / 方法强度 / 实验充分性 / 写作规范）\n"
+    "## 论文当前的短板（按对录用影响排序，每条给出证据或缺失证据）\n"
+    "## 提升选中率的具体动作（3-5 条，按性价比排序，标注预计工作量）\n"
+    "## 备选期刊建议（若有更匹配的目标，给出 2-3 个并说明理由，标注【需核实】）\n"
+)
+
+
+def _paper_evidence(by, tid):
+    """汇总某任务的题目 / 摘要 / 创新点，供投稿分析使用。"""
+    tk = tasks.get(by, tid)
+    pf_u = paperflow._u(by, tid)
+    cache = pf_u.get("cache") or {}
+    p_u = pipeline._u(by, tid)
+    pcache = p_u.get("cache") or {}
+    title = (tk.get("title") or pf_u.get("topic")
+             or cache.get("refined_topic") or cache.get("topic") or "").strip()
+    claims = cache.get("key_claims") or []
+    # 摘要：优先从入库的正文提取，其次用论文 markdown 的摘要段
+    abstract = ""
+    mid = cache.get("mypaper_id") or ""
+    if mid:
+        tp = os.path.join(wb._DATA_DIR, "paper_texts",
+                          "%s_%s.txt" % (mid, re.sub(r"[^\w\-]", "", by or "u")))
+        if os.path.isfile(tp):
+            try:
+                with open(tp, encoding="utf-8") as f:
+                    txt = f.read()
+                m = re.search(r"(摘\s*要|Abstract)[\s:：]*(.{80,2600}?)(关键词|Key\s*words|##|1\s*引\s*言|1\s*Introduction)",
+                              txt, re.S)
+                abstract = (m.group(2).strip() if m else txt[:1800]).strip()
+            except Exception:
+                abstract = ""
+    if not abstract:
+        md = cache.get("paper_md") or cache.get("paper_draft") or ""
+        m = re.search(r"(摘\s*要|Abstract)[\s:：]*(.{80,2600}?)(关键词|Key\s*words|\n#|1\s*引\s*言)", md, re.S)
+        abstract = (m.group(2).strip() if m else md[:1800]).strip()
+    return {"title": title, "abstract": abstract[:3000],
+            "claims": [str(x)[:200] for x in claims][:6],
+            "innovations": (pcache.get("topic") or {}).get("innovations", [])
+            if isinstance(pcache.get("topic"), dict) else [],
+            "scores": [s for s in (pf_u.get("scores") or []) if isinstance(s, (int, float))],
+            "lang": cache.get("lang") or "zh"}
+
+
+def api_submit_rate(params):
+    """AI 投稿选中率分析：结合题目 + 摘要 + 创新点 + 目标期刊，给出录用概率区间与改进动作。
+
+    可传 task_id（论文任务）或 paper_id（我的论文条目，自动回溯其所属任务）；
+    两者都传时以 paper_id 的标题为准。
+    """
+    by = _who(params)
+    mp = None
+    pid = (params.get("paper_id") or "").strip()
+    if pid:
+        try:
+            mp = next((p for p in wb.mp_list(by) if p.get("id") == pid), None)
+        except Exception:
+            mp = None
+    tid = tasks.resolve(by, params.get("task_id") or (mp or {}).get("task_id") or "")
+    tk = tasks.get(by, tid)
+    journal = (params.get("journal") or (mp or {}).get("target_journal")
+               or tk.get("target_journal") or "").strip()
+    ev = _paper_evidence(by, tid)
+    if mp and mp.get("title"):
+        ev["title"] = mp["title"]
+    if mp and not ev["scores"] and isinstance(mp.get("score"), (int, float)):
+        ev["scores"] = [mp["score"]]
+    if not journal:
+        return {"ok": False, "error": "请先填写目标期刊/会议（例：IEEE T-ITS / Digital Communications and Networks）"}
+    if not ev["title"]:
+        return {"ok": False, "error": "该任务还没有论文题目，先跑一次全流程再来做投稿分析"}
+    if not model.status()["ok"]:
+        return _model_unavailable()
+    body = ("目标期刊/会议：%s\n\n"
+            "论文题目：%s\n\n"
+            "摘要：\n%s\n\n"
+            "核心主张/创新点：\n%s\n\n"
+            "本人模拟盲审历史得分：%s\n"
+            % (journal, ev["title"], ev["abstract"] or "（未取到摘要，请仅基于题目与创新点评估，并说明材料不足）",
+               "\n".join("- " + c for c in (ev["claims"] or ev["innovations"])) or "（未记录）",
+               ("、".join(str(x) for x in ev["scores"])) or "（无）"))
+    try:
+        reply = model.quick_ask(body, system=_SUBMIT_RATE_SYS, max_tokens=2200,
+                                temperature=0.25, timeout=300)
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    # 抽出概率区间，供列表页直接展示
+    prob = ""
+    m = re.search(r"(\d{1,3}\s*%\s*[-–~至]\s*\d{1,3}\s*%)", reply)
+    if m:
+        prob = m.group(1)
+    tasks.patch(by, tid, {"journal_analysis": reply[:12000],
+                          "journal_analysis_ts": time.strftime("%Y-%m-%d %H:%M"),
+                          "target_journal": journal})
+    # 同步回「我的论文」台账条目（题目/目标期刊/分析结果），便于该页直接查看
+    if mp:
+        try:
+            wb.mp_update(mp.get("id"), by, {"journal_analysis": reply[:12000],
+                                            "journal_analysis_ts": time.strftime("%Y-%m-%d %H:%M"),
+                                            "target_journal": journal})
+        except Exception:
+            pass
+    elif tid:
+        try:
+            for p in wb.mp_list(by):
+                if (p.get("task_id") or "") == tid:
+                    wb.mp_update(p.get("id"), by, {"journal_analysis": reply[:12000],
+                                                   "journal_analysis_ts": time.strftime("%Y-%m-%d %H:%M"),
+                                                   "target_journal": journal})
+                    break
+        except Exception:
+            pass
+    return {"ok": True, "reply": reply, "journal": journal, "prob": prob,
+            "analysis_ts": time.strftime("%Y-%m-%d %H:%M"),
+            "task_id": tid, "ai": True,
+            "evidence": {"title": ev["title"], "has_abstract": bool(ev["abstract"]),
+                         "n_claims": len(ev["claims"] or ev["innovations"] or [])}}
+
+
 def api_pipeline(params):
     """论文统一流程：①定方向 →②文献调研 →③创新点/可行性 →④苏格拉底问询定题 →（可选人工审批）
     →贯通「论文全流程」：实验→论文→盲审修改→查重→Word 终稿→存入「我的论文」。
@@ -1232,17 +1478,29 @@ def api_pipeline(params):
     """
     action = params.get("action") or "run"
     by = _who(params)
+    _tid = (params.get("task_id") or "").strip()
     if action == "state":
-        return {"ok": True, "state": pipeline.state(by), "report_md": pipeline.report_md(pipeline.state(by))}
+        st = pipeline.state(by, _tid)
+        return {"ok": True, "state": st, "report_md": pipeline.report_md(st)}
     if action == "records":
-        return {"ok": True, "records_md": pipeline.records_md(by)}
+        return {"ok": True, "records_md": pipeline.records_md(by, _tid),
+                "task": tasks.get(by, _tid or tasks.cur(by))}
     if action == "reset":
-        return pipeline.reset(by)
+        return pipeline.reset(by, _tid)
+    if action == "review":
+        # 「提交人工审批」：把（已合格）题目送交流程中心人工审核。
+        # 用户在前端点「确认执行」后才真正发起，无需重跑全流程。
+        return pipeline.submit_review(by, _tid)
     if action == "run":
         opts = {
             "resume_text": params.get("resume_text") or params.get("text") or "",
             "query": params.get("query") or "",
             "topic": (params.get("topic") or "").strip(),
+            # 输入类型：direction=只给研究方向（必走苏格拉底问询）/ topic=完整题目
+            "input_type": (params.get("input_type") or "").strip().lower(),
+            "ask_when_topic": bool(params.get("ask_when_topic")),  # 直定题目时是否仍做问询
+            "model": (params.get("model") or "").strip(),           # 本轮模型档案 id
+            "task_id": _tid,
             "full": bool(params.get("full")),
             "sources": params.get("sources") or "arxiv,openalex,crossref,s2",
             "limit": params.get("limit") or 20,
@@ -1253,9 +1511,22 @@ def api_pipeline(params):
             "auto_review": bool(params.get("auto_review")),   # 审批改为主动选择：默认不送审
             "no_exp": bool(params.get("no_exp")),             # 本文不涉及实验（纯理论/综述等）
             "lang": (params.get("lang") or "zh").strip(),    # 论文语言 zh/en（英文会议用 en）
+            "template": (params.get("template") or "").strip().lower(),  # 版式 zh/lncs/ieee/elsevier（留空按 lang 回落）
+            # 实验数据集（真实数据）——漏了它，论文侧会退回**内置仿真兜底脚本**，
+            # 产出与题目无关且与旧论文雷同的稿子（2026-10-14 实测踩到）
+            "datasets": params.get("datasets") or [],
             "only": params.get("only") or [],
             "force": bool(params.get("force")),
         }
+        # 用户选择「新建论文任务」时才建新档案；否则沿用当前任务（续跑）
+        if params.get("new_task"):
+            t = tasks.create(by, {"title": opts["topic"][:160] or "（新论文任务）",
+                                  "input_type": opts["input_type"] or "direction",
+                                  "direction": (opts["topic"] if (opts["input_type"] or "direction") == "direction" else "")[:300],
+                                  "model_id": opts["model"]})
+            opts["task_id"] = t["id"]
+        _tid = opts["task_id"] or tasks.ensure(by, bootstrap_title=opts["topic"][:80])
+        opts["task_id"] = _tid
         if opts["full"]:
             # 贯通模式耗时可达数十分钟：后台线程执行，立即返回，前端轮询状态
             import threading
@@ -1269,14 +1540,22 @@ def api_pipeline(params):
                         runlog.end(ok=False, note="后台执行异常：%s" % str(e)[:160])
                     except Exception:
                         pass
+                else:
+                    # 正常返回但 paperflow 未收尾时兜底，避免前端把已结束的运行
+                    # 误显示为「已中断（进程可能被终止）」
+                    try:
+                        runlog.finish_if_running(ok=True, note="论文全流程结束")
+                    except Exception:
+                        pass
             threading.Thread(target=_worker, daemon=True).start()
-            return {"ok": True, "started": True,
+            return {"ok": True, "started": True, "task_id": _tid,
                     "note": "全流程已启动（后台执行，含本机真实训练；页面每 20 秒自动刷新进度）"}
         r = pipeline.run(by, opts)
-        st = pipeline.state(by)
+        st = pipeline.state(by, _tid)
         return {"ok": True, "module": "bpm", "report_md": r["report_md"], "state": st,
                 "topic": r.get("topic"), "review_inst": r.get("review_inst"),
                 "results": r.get("results"), "guide_steps": r.get("guide_steps"),
+                "task_id": r.get("task_id") or _tid,
                 "paperflow": r.get("paperflow")}
     return {"ok": False, "error": "未知操作 %s" % action}
 
@@ -1311,17 +1590,76 @@ def api_paperflow(params):
     """论文全流程：status / run / report。run 异步执行（线程），前端轮询 status。"""
     act = (params.get("action") or "status").strip()
     by = _who(params)
+    _tid = (params.get("task_id") or "").strip()
+    if act == "exp_list":
+        # 实验台账页的论文选择器：只列**有实验数据**的论文任务（不再默认展示"当前论文"的实验）
+        by2 = _who(params)
+        return {"ok": True, "items": paperflow.experiment_tasks(by2),
+                "current": tasks.cur(by2)}
+    if act == "exp":
+        # 取**指定任务**的实验全貌（方案/脚本/执行/分析/结果/图表），供实验台账页按选择渲染
+        tid = _tid or tasks.cur(by)
+        u = paperflow._u(by, tid)
+        cache = u.get("cache") or {}
+        meta = tasks.get(by, tid) or {}
+        if cache.get("exp_plan") or cache.get("results"):
+            return {"ok": True, "task_id": tid, "title": meta.get("title") or "",
+                    "experiment": paperflow.experiment_state(by, tid)}
+        return {"ok": True, "task_id": tid, "title": meta.get("title") or "",
+                "experiment": None}
     if act == "status":
-        return {"ok": True, **paperflow.state(by)}
+        return {"ok": True, **paperflow.state(by, _tid)}
+    if act == "datasets":
+        # 数据集注册表：list / register / unregister / probe
+        import datasets as ds
+        sub = (params.get("sub") or "list").strip()
+        if sub == "register":
+            r = ds.register(params.get("path") or "", name=params.get("name") or "",
+                            note=params.get("note") or "", by=by)
+            return r
+        if sub == "unregister":
+            return ds.unregister((params.get("id") or "").strip())
+        if sub == "probe":
+            return {"ok": True, "info": ds.probe(params.get("path") or "")}
+        if sub == "load":
+            it = ds.resolve(params.get("id") or "")
+            if not it:
+                return {"ok": False, "error": "未找到该数据集"}
+            try:
+                d = ds.load(it["id"], limit=int(params.get("limit") or 200))
+                cols = d.get("columns") or [] if isinstance(d, dict) else []
+                rows = d.get("rows") or [] if isinstance(d, dict) else []
+                return {"ok": True, "columns": cols, "rows": rows[:200],
+                        "n_preview": len(rows[:200])}
+            except Exception as e:
+                return {"ok": False, "error": "%s: %s" % (type(e).__name__, str(e)[:200])}
+        return {"ok": True, "items": ds.items()}
     if act == "report":
-        return {"ok": True, "report_md": paperflow.report_md(paperflow.state(by))}
+        return {"ok": True, "report_md": paperflow.report_md(paperflow.state(by, _tid))}
+    if act == "reset":
+        # 归零**该论文任务**的论文链路状态（实验/初稿/盲审/终稿的环节表与题目、轮次、产物索引）。
+        # 只清流程状态：已写入「我的论文」的终稿与磁盘上的 paper_final.docx 都不动。
+        # （此前前端已会调用本 action，但后端没有实现 → 重置按钮只重置了选题链路。）
+        paperflow.reset(by, _tid)
+        return {"ok": True, **paperflow.state(by, _tid)}
     if act == "run":
         topic = (params.get("topic") or "").strip()
-        if not topic and not (paperflow._u(by).get("cache") or {}).get("topic"):
+        if not topic and not (paperflow._u(by, _tid).get("cache") or {}).get("topic"):
             return {"ok": False, "error": "请提供论文题目"}
         opts = {"topic": topic, "force": bool(params.get("force")),
+                "task_id": _tid,
                 "max_rounds": int(params.get("max_rounds") or 3),
                 "no_exp": bool(params.get("no_exp"))}
+        # 数据集：本次实验要用的真实数据集 id 列表（空/不传 = 沿用缓存，仍空则走仿真）
+        if params.get("datasets") is not None:
+            _ds = params.get("datasets")
+            if isinstance(_ds, str):
+                _ds = [x.strip() for x in _ds.split(",") if x.strip()]
+            opts["datasets"] = [str(x).strip() for x in (_ds or []) if str(x).strip()]
+        if params.get("lang"):
+            opts["lang"] = str(params["lang"]).strip()
+        if params.get("template"):
+            opts["template"] = str(params["template"]).strip().lower()
         if params.get("only"):
             opts["only"] = [x.strip() for x in str(params["only"]).split(",") if x.strip()]
         import threading
@@ -1333,6 +1671,23 @@ def api_paperflow(params):
                 print("paperflow run 异常：%s" % e)
                 try:
                     runlog.end(ok=False, note="后台执行异常：%s" % str(e)[:160])
+                except Exception:
+                    pass
+            else:
+                # —— 跑完归零：把该任务的进度清回「未开始（第一步）」，保留 cache 里的实验/文献 ——
+                # （走「论文创作 → 启动全流程」时这条路不经过，那条由 pipeline.run 的收尾负责；
+                #   这里覆盖"直接调 paperflow/run"的路径。）必须在 runlog 收尾**之前**做，
+                # 否则前端"看到 running 变 false 再刷面板"会先读到旧进度。
+                try:
+                    _t2 = _tid or tasks.cur(by)
+                    _stg = (paperflow._u(by, _t2).get("stages") or {})
+                    if not pipeline._bad_stages(_stg):
+                        pipeline.reset_progress(by, _t2)
+                except Exception:
+                    pass
+                # 提前返回时 paperflow 可能未走到自己的 runlog.end()，兜底收尾
+                try:
+                    runlog.finish_if_running(ok=True, note="论文全流程结束")
                 except Exception:
                     pass
         t = threading.Thread(target=_worker, daemon=True)
@@ -1363,9 +1718,28 @@ def api_runstate(params):
 
 
 def api_workbench(params):
-    """工作台总览：聚合 BPM 待办/流程、十步走进度、选题全流程与论文全流程状态。"""
+    """工作台总览：聚合 BPM 待办/流程、十步走进度、**论文任务历史**、选题全流程与论文全流程状态。
+
+    action=overview（默认）：总览数据
+    action=records：某任务的全流程运行记录（调研/精读/问询/定题，可切历史任务）
+    """
     by = _who(params)
+    if (params.get("action") or "overview") == "records":
+        tid = (params.get("task_id") or "").strip()
+        return {"ok": True, "records_md": pipeline.records_md(by, tid),
+                "task": tasks.get(by, tid or tasks.cur(by)),
+                "items": tasks.items(by)}
     data = {}
+    _tid = (params.get("task_id") or "").strip()
+    try:
+        tasks.ensure(by)
+        data["tasks"] = _decorate_retention(by, tasks.items(by))
+        data["task_summary"] = tasks.summary(by)
+        data["current_task"] = tasks.cur(by)
+    except Exception:
+        data["tasks"] = []
+        data["task_summary"] = {}
+        data["current_task"] = ""
     try:
         ov = bpm.overview(by)
         data["bpm_todo"] = len(ov.get("todo") or [])
@@ -1373,22 +1747,30 @@ def api_workbench(params):
     except Exception:
         data["bpm_todo"] = data["bpm_running"] = 0
     try:
-        g = wb.guide_load(by) or {}
-        data["guide"] = {"done": len([k for k in g if k.startswith("s") and g.get(k)])}
+        # 引导进度按「论文任务」隔离：未指定 task_id 时跟随当前任务
+        _gtid = _tid or tasks.cur(by)
+        g = wb.guide_load(by, _gtid) or {}
+        data["guide"] = {"done": len([k for k in g if k.startswith("s") and g.get(k)]),
+                         "task_id": _gtid}
     except Exception:
-        data["guide"] = {"done": 0}
+        data["guide"] = {"done": 0, "task_id": ""}
     try:
-        pst = pipeline.state(by)
+        pst = pipeline.state(by, _tid)
         sts = pst.get("stages") or []
         data["pipeline_total"] = len(sts)
         data["pipeline_done"] = len([x for x in sts if x.get("status") == "ok"])
         data["pipeline_stages"] = [{"name": x.get("name"), "status": x.get("status"),
                                     "note": x.get("note") or x.get("error") or ""} for x in sts]
+        data["pipeline_direction"] = pst.get("direction") or ""
+        _pc = pipeline._u(by, _tid).get("cache") or {}
+        data["n_records"] = len(_pc.get("records") or [])
+        data["has_digest"] = bool(_pc.get("digest_md"))
+        data["has_socratic"] = bool(_pc.get("socratic_md"))
     except Exception:
         data["pipeline_total"] = data["pipeline_done"] = 0
         data["pipeline_stages"] = []
     try:
-        pf = paperflow.state(by)
+        pf = paperflow.state(by, _tid)
         sts = pf.get("stages") or {}
         data["pf_round"] = pf.get("round") or 0
         data["pf_done"] = bool(pf.get("done"))
@@ -1396,6 +1778,7 @@ def api_workbench(params):
                               "status": (v.get("status") if isinstance(v, dict) else "todo"),
                               "note": ((v.get("note") or v.get("error") or "") if isinstance(v, dict) else "")}
                              for k, v in sts.items()]
+        data["pf_scores"] = [s for s in (pf.get("scores") or []) if isinstance(s, (int, float))]
     except Exception:
         data["pf_round"] = 0
         data["pf_done"] = False
@@ -1487,6 +1870,11 @@ def api_mypaper(params):
             fp = _mypaper_file(p["id"], by)
             if os.path.isfile(fp):
                 p["file_name"] = os.path.basename(fp)
+            _ptid = (p.get("task_id") or "").strip()
+            try:
+                p["retention_info"] = artifacts.retention_info(by, _ptid) if _ptid else {}
+            except Exception:
+                p["retention_info"] = {}
         return {"ok": True, "papers": papers, "shared": shared}
     if action == "upload_word":
         import base64
@@ -1614,29 +2002,96 @@ def api_builtin(params):
     by = _who(params)
     if action == "state":
         st = builtin.state()
-        st["gates"] = ["artifact-hygiene", "evidence-first", "no-placeholder-plan",
-                       "refs-traceable", "figure-integrity"]
+        # 七项确定性门禁（与 builtin.gate_report 的键一一对应；
+        # v1.14.3 起含结果有效性；v1.15.1 新增断言自洽——摘要/结论互斥）
+        st["gates"] = [
+            {"key": "hygiene", "name": "正文卫生", "skill": "artifact-hygiene"},
+            {"key": "numbers", "name": "数字溯源", "skill": "evidence-first"},
+            {"key": "plan", "name": "占位符", "skill": "no-placeholder-plan"},
+            {"key": "refs", "name": "引用可溯源", "skill": "refs-traceable"},
+            {"key": "figures", "name": "图表可溯源", "skill": "figure-integrity"},
+            {"key": "degenerate", "name": "结果有效性", "skill": "evidence-first"},
+            {"key": "conflict", "name": "断言自洽", "skill": "claim-consistency"},
+        ]
         st["readiness"] = _builtin_readiness(by)
         return st
     if action == "gate":
         # 对当前终稿/初稿做一次门禁体检（不依赖 AI）
+        # 注意（v1.14.1 修）：多论文隔离后产物落在 data/paperflow/<tid>/，且跑完瘦身会清空
+        # cache 里的 results/figures/refs —— 因此既要按**任务目录**找正文，也要从磁盘把数据补回，
+        # 否则体检永远报"还没有可体检的论文正文"，或把"缺数据"误算成论文不合格。
         pf = paperflow.state(by)
-        md_path = (pf.get("outputs") or {}).get("paper_final.md") or \
-            (pf.get("outputs") or {}).get("paper_draft.md") or ""
-        md = ""
-        for p in (md_path, os.path.join(paperflow._OUT_DIR, "paper_final.md"),
-                  os.path.join(paperflow._OUT_DIR, "paper_draft.md")):
-            if p and os.path.isfile(p):
+        tid = pf.get("task_id") or tasks.cur(by)
+        try:
+            od = paperflow.out_dir(tid, create=False)
+        except Exception:
+            od = ""
+        outs = pf.get("outputs") or {}
+
+        # 候选正文：终稿与初稿分别定位（带 mtime）。v1.14.3 起体检**取最新的一篇**：
+        # 早期扁平目录（data/paperflow/*.md）留下的 paper_final.md 迁入按论文目录后，
+        # 可能比本次运行的初稿还旧 —— 若仍按"终稿优先"，体检与交付都会落到**另一篇论文**
+        # 上（真实产物实测已发生：初稿=低空无人机入侵检测，终稿=LSB 图像隐写分析）。
+        def _pick(*paths):
+            for p in paths:
+                if p and os.path.isfile(p):
+                    return p, os.path.getmtime(p)
+            return "", 0.0
+
+        def _read(p):
+            if not p:
+                return ""
+            try:
                 with open(p, encoding="utf-8") as f:
-                    md = f.read()
-                break
-        cache = paperflow._u(by).get("cache") or {}
-        res = cache.get("results") or {}
-        if not md:
+                    return f.read()
+            except Exception:
+                return ""
+
+        _f_p, _f_t = _pick(outs.get("paper_final.md") or "",
+                           (os.path.join(od, "paper_final.md") if od else ""),
+                           os.path.join(paperflow._OUT_DIR, "paper_final.md"))
+        _d_p, _d_t = _pick(outs.get("paper_draft.md") or "",
+                           (os.path.join(od, "paper_draft.md") if od else ""),
+                           os.path.join(paperflow._OUT_DIR, "paper_draft.md"))
+        _f_md, _d_md = _read(_f_p), _read(_d_p)
+        if not (_f_md or _d_md):
             return {"ok": False, "error": "还没有可体检的论文正文（先跑全流程生成初稿或终稿）"}
-        return {"ok": True,
-                "gate": builtin.gate_report(md, res, refs=cache.get("refs") or [],
-                                            figures=cache.get("figures") or []),
+        if _f_md and (not _d_md or _f_t >= _d_t):
+            md, base, src = _f_md, os.path.dirname(_f_p), os.path.basename(_f_p)
+        else:
+            md, base, src = _d_md, os.path.dirname(_d_p), os.path.basename(_d_p)
+        cache = paperflow._u(by).get("cache") or {}
+        # 数据源优先级：磁盘产物（完整）> cache（跑完瘦身后可能只剩摘要，会导致门禁失真）
+        res = {}
+        if base:
+            _rp = os.path.join(base, "results.json")
+            if os.path.isfile(_rp):
+                try:
+                    with open(_rp, encoding="utf-8") as f:
+                        res = json.load(f)
+                except Exception:
+                    res = {}
+        if not res:
+            res = cache.get("results") or {}
+        figs = []
+        if base:
+            _fd = os.path.join(base, "figures")
+            if os.path.isdir(_fd):
+                figs = [{"path": os.path.join(_fd, f), "caption": ""}
+                        for f in sorted(os.listdir(_fd)) if f.lower().endswith(".png")]
+        if not figs:
+            figs = cache.get("figures") or []
+        rl = cache.get("refs") or []
+        if not rl:
+            try:
+                import papertpl as _pt
+                rl = _pt.refs(by)
+            except Exception:
+                rl = []
+        gv = builtin.gate_report(md, res, refs=rl, figures=figs)
+        return {"ok": True, "task_id": tid, "gate": gv, "gate_ok": builtin.gate_ok(gv),
+                "source_file": src,
+                "consistency": builtin.check_consistency(_d_md, _f_md, _d_t, _f_t),
                 "readiness": _builtin_readiness(by)}
     return {"ok": False, "error": "未知操作 %s" % action}
 
@@ -1669,14 +2124,15 @@ def _builtin_readiness(by):
 
 
 def api_guide(params):
-    """论文引导：按用户保存每步完成时间。steps 形如 {"s1": "2026-09-07 00:20", ...}"""
+    """写作向导（十步走）：**按论文任务**保存每步完成时间。steps 形如 {"s1": "2026-09-07 00:20", ...}"""
     by = _who(params)
+    tid = (params.get("task_id") or "").strip() or tasks.cur(by)
     if params.get("action") == "save":
         steps = params.get("steps") or {}
         if not isinstance(steps, dict):
             return {"ok": False, "error": "steps 格式错误"}
-        return {"ok": True, **wb.guide_save(by, steps)}
-    return {"ok": True, "steps": wb.guide_load(by)}
+        return {"ok": True, "task_id": tid, **wb.guide_save(by, steps, tid)}
+    return {"ok": True, "task_id": tid, "steps": wb.guide_load(by, tid)}
 
 
 def api_algo(params):
@@ -2314,6 +2770,8 @@ API_MAP = {
     "workflow": api_workflow,
     "bpm": api_bpm,
     "pipeline": api_pipeline,
+    "task": api_task,
+    "submit_rate": api_submit_rate,
     "paperflow": api_paperflow,
     "workbench": api_workbench,
     "agent": api_agent,
@@ -2364,6 +2822,12 @@ class Handler(BaseHTTPRequestHandler):
             if not p or not os.path.isfile(fp):
                 self.send_error(404, "文件不存在或无权下载")
                 return
+            # 用户从「我的论文」取走了终稿 → 视为已下载，停止 30 天倒计时
+            if p.get("task_id"):
+                try:
+                    tasks.mark_downloaded(user.get("name", ""), p["task_id"])
+                except Exception:
+                    pass
             with open(fp, "rb") as f:
                 body = f.read()
             self.send_response(200)
@@ -2375,19 +2839,17 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
         elif path.startswith("/download/exp_script/"):
-            # 下载实验训练脚本（供本地复现/训练，token 鉴权）
-            q = self.path.split("?", 1)[1] if "?" in self.path else ""
-            token = ""
-            for kv in q.split("&"):
-                if kv.startswith("token="):
-                    token = kv[6:]
-            user = auth.user_by_token(token) or {}
-            if not user.get("name"):
+            # 下载实验训练脚本（供本地复现/训练，token 鉴权；按论文任务取目录）
+            qs = _qs(self.path)
+            user = auth.user_by_token(qs.get("token", "")) or {}
+            by_u = user.get("name") or ""
+            if not by_u:
                 self.send_error(401, "未授权")
                 return
-            sp = os.path.join(paperflow._OUT_DIR, "exp_uav_ids.py")
+            tid = (qs.get("task_id") or "").strip() or tasks.cur(by_u)
+            sp = os.path.join(paperflow.out_dir(tid, create=False), "exp_uav_ids.py")
             if not os.path.isfile(sp):
-                self.send_error(404, "实验脚本尚未生成")
+                self.send_error(404, "实验脚本不存在（尚未生成，或已按保留策略清除）")
                 return
             with open(sp, "rb") as f:
                 body = f.read()
@@ -2398,19 +2860,17 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
         elif path.startswith("/download/exp_results/"):
-            # 下载实验真实结果 results.json（token 鉴权）
-            q = self.path.split("?", 1)[1] if "?" in self.path else ""
-            token = ""
-            for kv in q.split("&"):
-                if kv.startswith("token="):
-                    token = kv[6:]
-            user = auth.user_by_token(token) or {}
-            if not user.get("name"):
+            # 下载实验真实结果 results.json（token 鉴权；按论文任务取目录）
+            qs = _qs(self.path)
+            user = auth.user_by_token(qs.get("token", "")) or {}
+            by_u = user.get("name") or ""
+            if not by_u:
                 self.send_error(401, "未授权")
                 return
-            rp = os.path.join(paperflow._OUT_DIR, "results.json")
+            tid = (qs.get("task_id") or "").strip() or tasks.cur(by_u)
+            rp = os.path.join(paperflow.out_dir(tid, create=False), "results.json")
             if not os.path.isfile(rp):
-                self.send_error(404, "实验结果尚未生成")
+                self.send_error(404, "实验结果不存在（尚未生成，或已按保留策略清除）")
                 return
             with open(rp, "rb") as f:
                 body = f.read()
@@ -2420,6 +2880,28 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        elif path.startswith("/download/artifacts/"):
+            # 一键打包下载该论文的全部成果：论文(Word/Markdown) + 实验数据 + 实验脚本 + 结果图 + 质检报告。
+            # 下载即视为「用户已取走成果」→ 停止 30 天倒计时（转长期保留）。
+            qs = _qs(self.path)
+            user = auth.user_by_token(qs.get("token", "")) or {}
+            by_u = user.get("name") or ""
+            if not by_u:
+                self.send_error(401, "未授权")
+                return
+            tid = (qs.get("task_id") or "").strip() or tasks.cur(by_u)
+            name, blob, _items = artifacts.build_zip(by_u, tid)
+            if not blob:
+                self.send_error(404, "没有可打包的成果（尚未跑完，或已按保留策略清除）")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition",
+                             "attachment; filename=\"artifacts.zip\"; filename*=UTF-8''%s"
+                             % urllib.parse.quote(name))
+            self.send_header("Content-Length", str(len(blob)))
+            self.end_headers()
+            self.wfile.write(blob)
         else:
             self.send_error(404, "Unknown path")
 
@@ -2498,6 +2980,43 @@ def main():
         print("错误：端口 %d 已有服务在运行（可能是旧的破晓实例）。请先关闭旧进程再启动。" % args.port)
         return
     probe.close()
+
+    # —— 论文产物生命周期 ——
+    # ① 旧版扁平产物目录（data/paperflow/*）迁移进「按论文」目录（幂等，只跑一次）
+    try:
+        _moved = paperflow.migrate_flat_outputs()
+        if _moved:
+            print("已把 %d 项历史论文产物迁移到 data/paperflow/t_legacy/（按论文隔离）" % _moved)
+    except Exception as e:
+        print("（提示）历史产物迁移跳过：%s" % e)
+    # ② 历史论文回填保留策略（已完成但还没登记 expires_at 的），再做到期清除。
+    #    口径：未下载的论文产物保留 30 天。启动先扫一遍，之后每小时检查一次。
+    try:
+        _bf = artifacts.backfill_retention()
+        if _bf:
+            print("已为 %d 篇历史论文登记保留策略（未下载则 30 天后自动清除）" % _bf)
+    except Exception as e:
+        print("（提示）历史保留策略回填跳过：%s" % e)
+
+    def _artifact_sweep(tag):
+        try:
+            for d in artifacts.sweep():
+                if d.get("error"):
+                    print("（提示）%s清除 %s/%s 失败：%s" % (tag, d.get("by"), d.get("task_id"), d["error"]))
+                else:
+                    print("%s清除到期论文产物：%s / %s（%d 个文件）"
+                          % (tag, d.get("by"), d.get("task_id"), d.get("files") or 0))
+        except Exception as e:
+            print("（提示）%s到期清除扫描失败：%s" % (tag, e))
+
+    def _sweep_loop():
+        while True:
+            time.sleep(3600)
+            _artifact_sweep("[定时]")
+
+    _artifact_sweep("[启动]")
+    import threading as _threading
+    _threading.Thread(target=_sweep_loop, name="artifact-sweeper", daemon=True).start()
 
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     url = "http://%s:%d/" % (args.host, args.port)

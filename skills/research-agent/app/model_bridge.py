@@ -60,7 +60,7 @@ def _default_cfg():
     p = PRESETS["hunyuan"]
     return {"preset": "hunyuan", "backend": p["backend"],
             "base_url": p["base_url"], "api_key": "", "model": p["model"],
-            "profiles": [], "active_id": ""}
+            "profiles": [], "active_id": "", "fallback_id": "", "degrade": {}}
 
 
 def _write_raw(cfg):
@@ -232,8 +232,103 @@ def activate_profile(pid):
     if not any(p.get("id") == pid for p in (cur.get("profiles") or [])):
         return False, "配置不存在"
     cur["active_id"] = pid
+    # 用户手动切换 → 视为主动选择，清除自动降级标记
+    if cur.get("degrade"):
+        cur.pop("degrade", None)
     _write_raw(cur)
     return True, load_cfg()
+
+
+# ------------------------------------------------- 额度耗尽自动降级
+# 目标：主模型（如 GLM-4-Flash 免费档）每日额度用完后，自动切到备用模型（如 qwen3:8b）
+# 继续把任务跑完，而不是直接失败。切回由用户手动操作，或次日首次调用时自动尝试恢复。
+DEGRADE_HINTS = ("429", "限流", "rate limit", "额度", "余额", "quota", "insufficient",
+                 "capacity", "exceed", "balance", "欠费", "arrear", "次数已用完", "已达上限")
+
+
+def is_quota_error(msg):
+    """判断错误信息是否属于"额度/限流耗尽"类（可触发降级）。"""
+    m = (msg or "").lower()
+    return any(h.lower() in m for h in DEGRADE_HINTS)
+
+
+def _cfg_of_profile(raw, pid):
+    for p in (raw.get("profiles") or []):
+        if p.get("id") == pid:
+            cfg = load_cfg()
+            for k in ("backend", "base_url", "api_key", "model"):
+                if p.get(k):
+                    cfg[k] = p[k]
+            cfg["preset"] = p.get("preset") or "custom"
+            cfg["profile_name"] = p.get("name") or ""
+            return cfg
+    return None
+
+
+def set_fallback(pid):
+    """设置自动降级目标档案（pid 为空则取消降级）。"""
+    cur = load_cfg()
+    if pid and not any(p.get("id") == pid for p in (cur.get("profiles") or [])):
+        return False, "配置不存在"
+    cur["fallback_id"] = pid or ""
+    _write_raw(cur)
+    return True, load_cfg()
+
+
+def degrade_info():
+    """给前端展示的降级状态。"""
+    raw = _read_raw()
+    fid = raw.get("fallback_id") or ""
+    dg = raw.get("degrade") or {}
+    name = ""
+    for p in (raw.get("profiles") or []):
+        if p.get("id") == fid:
+            name = p.get("name") or ""
+    return {"fallback_id": fid, "fallback_name": name,
+            "degraded": bool(dg), "degrade": dg}
+
+
+def degrade_now(reason=""):
+    """把激活档案切到降级目标，并记录本次降级。返回 (ok, info)。"""
+    raw = _read_raw()
+    fid = raw.get("fallback_id") or ""
+    cur_id = raw.get("active_id") or ""
+    if not fid or fid == cur_id:
+        return False, {"msg": "未配置降级模型或当前已在降级模型"}
+    cfg = _cfg_of_profile(raw, fid)
+    if not cfg:
+        return False, {"msg": "降级模型档案已不存在"}
+    raw["active_id"] = fid
+    raw["degrade"] = {"from_id": cur_id, "to_id": fid,
+                      "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                      "reason": (reason or "")[:200]}
+    _write_raw(raw)
+    return True, {"from_id": cur_id, "to_id": fid,
+                  "profile": cfg.get("profile_name") or cfg.get("model"), "cfg": cfg}
+
+
+def restore_if_new_day():
+    """若发生过自动降级，且已跨天（主模型额度通常按自然日重置），
+    则在下次调用前自动把激活档案切回原主模型，尝试恢复。返回是否恢复。"""
+    try:
+        raw = _read_raw()
+        dg = raw.get("degrade") or {}
+        if not dg:
+            return False
+        from_id = dg.get("from_id") or ""
+        # 只有"主模型降到备用"这种降级才值得尝试恢复（from 必须存在且不同于 fallback）
+        if not from_id or from_id == (raw.get("fallback_id") or ""):
+            return False
+        if (dg.get("at") or "")[:10] == time.strftime("%Y-%m-%d"):
+            return False  # 同一天内不反复恢复，避免死循环
+        if not any(p.get("id") == from_id for p in (raw.get("profiles") or [])):
+            return False
+        raw["active_id"] = from_id
+        raw.pop("degrade", None)
+        _write_raw(raw)
+        return True
+    except Exception:
+        return False
 
 
 # ---------------------------------------------------------------- 探测
@@ -446,9 +541,8 @@ def _friendly_http_error(code, raw):
     return base
 
 
-def chat(messages, cfg=None, max_tokens=1200, temperature=0.4, timeout=_TIMEOUT):
-    """调模型。messages: [{"role": "user"/"system"/"assistant", "content": str}]
-    返回纯文本；出错抛异常（由调用方转成友好提示）。"""
+def _chat_once(messages, cfg=None, max_tokens=1200, temperature=0.4, timeout=_TIMEOUT):
+    """单次调用（不含降级逻辑）。"""
     r = resolve(cfg)
     if r["backend"] == "none":
         raise RuntimeError("模型不可用：" + r.get("reason", ""))
@@ -528,6 +622,40 @@ def chat(messages, cfg=None, max_tokens=1200, temperature=0.4, timeout=_TIMEOUT)
         raise RuntimeError(_friendly_http_error(e.code, detail or str(e.reason)))
     except (urllib.error.URLError, OSError) as e:
         raise RuntimeError("无法连接模型服务：%s" % e)
+
+
+def chat(messages, cfg=None, max_tokens=1200, temperature=0.4, timeout=_TIMEOUT):
+    """调模型（带额度耗尽自动降级）。
+
+    messages: [{"role": "user"/"system"/"assistant", "content": str}]
+    返回纯文本；出错抛异常（由调用方转成友好提示）。
+
+    降级策略：主模型返回 429/额度耗尽/余额不足 类错误时，若配置了 fallback_id
+    且当前不在该备用模型上，则自动切换激活档案并重试一次，让任务继续跑完。
+    """
+    # 跨天后先尝试从降级状态恢复到主模型（额度按自然日重置）
+    try:
+        if cfg is None and restore_if_new_day():
+            mark_error("（已跨天，自动从备用模型恢复到主模型）")
+    except Exception:
+        pass
+    try:
+        return _chat_once(messages, cfg=cfg, max_tokens=max_tokens,
+                          temperature=temperature, timeout=timeout)
+    except RuntimeError as e:
+        # 仅在"用全局配置"且错误属于额度类时降级；显式指定 cfg 的调用不降级
+        if cfg is not None or not is_quota_error(str(e)):
+            raise
+        ok, info = degrade_now("自动降级：%s" % str(e)[:160])
+        if not ok:
+            raise
+        try:
+            text = _chat_once(messages, cfg=info.get("cfg"), max_tokens=max_tokens,
+                              temperature=temperature, timeout=timeout)
+            mark_error("主模型额度耗尽，已自动降级到「%s」继续运行" % (info.get("profile") or "备用模型"))
+            return text
+        except Exception as e2:
+            raise RuntimeError("主模型额度耗尽且备用模型调用失败：%s" % e2)
 
 
 def test(cfg=None):

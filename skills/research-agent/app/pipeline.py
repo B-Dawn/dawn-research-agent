@@ -12,7 +12,8 @@
        但**不阻断不需要 AI 的环节**（文献检索/收录/对比矩阵/提交审批照常执行）。
     3. 每步完成自动回写「论文十步走」进度，实现对话 ↔ 十步走 ↔ 各模块联动。
 
-数据：data/pipeline.json = {"users": {"<name>": {stages, topic, cache, ts}}}
+数据：data/pipeline.json = {"users": {"<name>": {"current": "<tid>", "tasks": {"<tid>": {stages, topic, cache, ts}}}}}
+    每个「论文任务」一份独立状态——跑新论文不再覆盖旧论文（v1.12.0 起）。
 """
 
 import json
@@ -33,10 +34,12 @@ import workbench as wb
 import bpm
 import builtin
 import runlog
+import tasks
 import team_store as store
 
 from lib import sources
 import ra_matrix
+import queryplan
 
 _LOCK = threading.Lock()
 _DATA_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data"))
@@ -80,6 +83,25 @@ _STAGE_ORDER = [s["id"] for s in STAGES]
 
 
 # ================================================================ 存储
+# 结构：{"users": {"<name>": {"current": "<tid>", "tasks": {"<tid>": {stages, cache, topic, ...}}}}}
+# 每个「论文任务」一份独立状态 → 跑新论文不再覆盖旧论文。
+def _norm_user(u):
+    """返回 (规范化后的用户容器, 是否发生了迁移)。老结构 {stages, cache, ...} 自动收进一个任务槽。
+
+    迁移用**确定性 id**（t_legacy），保证 pipeline / paperflow / tasks 三处迁移出同一个任务，
+    否则同一篇老论文会被拆成两条任务。
+    """
+    if not isinstance(u, dict):
+        return {"current": "", "tasks": {}}, True
+    if "tasks" in u and isinstance(u.get("tasks"), dict):
+        u.setdefault("current", "")
+        return u, False
+    if not u:
+        return {"current": "", "tasks": {}}, True
+    data = {k: v for k, v in u.items() if k not in ("current", "tasks")}
+    return {"current": "t_legacy", "tasks": {"t_legacy": data}}, True
+
+
 def _load():
     if not os.path.isfile(_FILE):
         return json.loads(json.dumps(_EMPTY))
@@ -89,10 +111,21 @@ def _load():
     except Exception:
         return json.loads(json.dumps(_EMPTY))
     o.setdefault("users", {})
+    dirty = False
+    for k, u in list(o["users"].items()):
+        nu, ch = _norm_user(u)
+        if ch:
+            o["users"][k] = nu
+            dirty = True
+    if dirty:
+        try:
+            _save_raw(o)   # 迁移结果立即落盘，避免每次读都重算
+        except Exception:
+            pass
     return o
 
 
-def _save(obj):
+def _save_raw(obj):
     os.makedirs(_DATA_DIR, exist_ok=True)
     tmp = _FILE + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
@@ -111,27 +144,64 @@ def _save(obj):
             time.sleep(0.15)
 
 
+def _save(obj):
+    _save_raw(obj)
+
+
 def _now():
     return time.strftime("%Y-%m-%d %H:%M")
 
 
-def _u(by):
-    return _load().get("users", {}).get(by or "", {})
+# ------------------------------------------------ 任务档案接口（供 tasks.py 调用）
+def task_ids(by):
+    """返回 (该用户全部任务 id, 当前任务 id)。"""
+    u = _load().get("users", {}).get(by or "", {})
+    return list((u.get("tasks") or {}).keys()), (u.get("current") or "")
 
 
-def _set_user(by, data):
-    def fn(obj):
-        obj.setdefault("users", {})[by or ""] = data
-        return obj
+def switch_task(by, tid):
+    """切换当前任务（不存在则建空槽）。"""
     with _LOCK:
         obj = _load()
-        new = fn(obj)
-        _save(new)
+        u = obj.setdefault("users", {}).setdefault(by or "", {"current": "", "tasks": {}})
+        u.setdefault("tasks", {})
+        if tid not in u["tasks"]:
+            u["tasks"][tid] = {}
+        u["current"] = tid
+        _save(obj)
 
 
-def state(by):
+def drop_task(by, tid):
+    with _LOCK:
+        obj = _load()
+        u = obj.setdefault("users", {}).setdefault(by or "", {"current": "", "tasks": {}})
+        (u.setdefault("tasks", {})).pop(tid, None)
+        if u.get("current") == tid:
+            rest = list(u["tasks"].keys())
+            u["current"] = rest[-1] if rest else ""
+        _save(obj)
+
+
+def _u(by, tid=None):
+    u = _load().get("users", {}).get(by or "", {})
+    tid = (tid or "").strip() or (u.get("current") or "")
+    return (u.get("tasks") or {}).get(tid) or {}
+
+
+def _set_user(by, data, tid=None):
+    with _LOCK:
+        obj = _load()
+        u = obj.setdefault("users", {}).setdefault(by or "", {"current": "", "tasks": {}})
+        u.setdefault("tasks", {})
+        tid = (tid or "").strip() or (u.get("current") or "") or tasks.new_id()
+        u["current"] = tid
+        u["tasks"][tid] = data
+        _save(obj)
+
+
+def state(by, tid=None):
     """给前端：每步状态 + 题目 + 缓存摘要。"""
-    u = _u(by)
+    u = _u(by, tid)
     return {
         "stages": [{"id": s["id"], "name": s["name"], "step": s["step"], "needs": s["needs"],
                     **(u.get("stages", {}).get(s["id"]) or {"status": "todo"})} for s in STAGES],
@@ -140,6 +210,7 @@ def state(by):
         "query": u.get("query") or "",
         "review_inst": u.get("review_inst") or "",
         "ts": u.get("ts") or "",
+        "task_id": (tid or "").strip() or _load().get("users", {}).get(by or "", {}).get("current", ""),
         "cache_counts": {
             "records": len((u.get("cache") or {}).get("records") or []),
             "folder_id": (u.get("cache") or {}).get("folder_id") or "",
@@ -150,13 +221,76 @@ def state(by):
     }
 
 
-def reset(by):
-    def fn(obj):
-        obj.setdefault("users", {})[by or ""] = {}
-        return obj
+def reset(by, tid=None):
+    """归零该任务的**选题链路进度**（环节表 / 题目 / 方向 / 送审记录），供「跑完回到未开始」。
+
+    ⚠️ **刻意保留 `cache`**（检索记录 / 对比矩阵 / 精读结论 / 苏格拉底问询）——那是**已产出的知识**，
+    而且下游要用：
+      ① 「查看全流程运行记录」（`records_md`）按任务回看调研与精读；
+      ② 论文全流程贯通时从 `cache` 取题目/创新点/方向作为上下文；
+      ③ 断点续跑复用已收录的文献，不重复检索。
+    被清掉的都是"进度"字段：`stages / topic / direction / query / review_inst / ts`。
+    """
     with _LOCK:
-        _save(fn(_load()))
-    return {"ok": True, "state": state(by)}
+        obj = _load()
+        u = obj.setdefault("users", {}).setdefault(by or "", {"current": "", "tasks": {}})
+        u.setdefault("tasks", {})
+        tid = (tid or "").strip() or (u.get("current") or "") or tasks.new_id()
+        u["current"] = tid
+        old = u["tasks"].get(tid) or {}
+        keep = {}
+        if isinstance(old.get("cache"), dict) and old["cache"]:
+            keep["cache"] = old["cache"]
+        u["tasks"][tid] = keep
+        _save(obj)
+    return {"ok": True, "state": state(by, tid)}
+
+
+def _bad_stages(stages):
+    """是否有环节**硬失败**（fail / blocked）。有 → 不归零，保留现场供排查。
+    （warn 不算：例如"出图失败"是提醒，流程照样走完了，不该因此把面板一直挂着。）"""
+    return any(isinstance(v, dict) and v.get("status") in ("fail", "blocked")
+               for v in (stages or {}).values())
+
+
+def reset_progress(by, tid=None):
+    """把该任务的**进度**归零成「未开始（第一步）」，但**保留 `cache` 里已产出的知识**。
+
+    为什么必须放在后端：原来只有前端在做"捕捉到运行结束那一跳变 → 归零"，
+    它依赖用户页面正好开着、且正好看到那一帧；**关掉页面 / 刷新 / 切走再回来就永远不会归零**
+    → 工作台与「论文创作」会一直挂着上一轮的进度（用户看到的就是 论文引导 4/10、
+    全流程环节 4/8、盲审轮次 4），看起来像还有任务是活动的。
+    归零是**流程收尾的一部分**，必须由执行方在收尾时完成，与页面开没开无关。
+
+    清掉的（真·进度）：pipeline/paperflow 的环节表、题目、方向、盲审轮次、得分、产物索引，
+    以及「写作向导」十步的勾选；
+    保留的（已产出的知识）：`cache`，但会**先瘦身** —— 调研记录只留题名/年份/来源/链接等
+    「检索痕迹」（去掉摘要正文），精读与对比矩阵压成简版开头；实验数据/图/脚本/参考文献保留
+    （论文链路的大块缓存由 paperflow.run 收尾时另行瘦身）。
+    于是"实验台账按论文回看实验""查看运行记录""断点续跑"都还可用，而 json 不再线性膨胀。
+    """
+    # 先瘦身再归零：reset 会**保留** cache，顺序反了落盘的就是未瘦身的旧版本。
+    try:
+        _uu = _u(by, tid)
+        _dd = dict(_uu)
+        _dd["cache"] = _archive_cache(_uu.get("cache") or {})
+        _set_user(by, _dd, tid)
+    except Exception:
+        pass
+    try:
+        reset(by, tid)
+    except Exception:
+        pass
+    try:
+        import paperflow as _pf
+        _pf.reset(by, tid)
+    except Exception:
+        pass
+    try:
+        # 写作向导回到 0/10：清空该任务的完成标记（内容本身在流程记录里，不会丢）
+        wb.guide_save(by, {}, tid)
+    except Exception:
+        pass
 
 
 # ================================================================ 各环节
@@ -205,21 +339,97 @@ def _run_direction(by, opts, cache):
 
 
 def _run_search(by, opts, cache):
-    q = (opts.get("query") or cache.get("direction") or "").strip()
-    if len(q) < 4:
+    """文献检索。
+
+    V138 起必须先做**检索式规划**：用户给的多半是中文题目，而 arxiv/openalex/
+    crossref/s2 全是英文源——中文整句丢进去只能被当字符片段模糊匹配，会召回
+    大量无关文献（实测把「大语言模型隐蔽攻击下舆情认知任务偏移…」丢进去，命中
+    的第2 条是《中国1895-1911年文学翻译研究》）。ra_search.py 的用法注释里本就
+    写着「检索式，建议用英文」，这里把该转换补上：
+      · 有模型 → queryplan 走 AI 生成多角度英文检索式；
+      · 无模型 → 走内置术语词典（离线也能用，不因模型不可用而卡住检索）。
+    规划出多条英文式子后逐条检索、跨源去重合并，再按关键词命中数做**相关性过滤**，
+    防止宽召回的边角文献污染后面的收录/矩阵/精读环节。
+    """
+    topic = (opts.get("query") or cache.get("direction") or "").strip()
+    if len(topic) < 4:
         return {"status": "skip", "note": "没有可用检索式（方向为空），跳过文献调研"}
     srcs = [s.strip() for s in (opts.get("sources") or "arxiv,openalex,crossref,s2").split(",") if s.strip()]
     limit = max(3, min(60, int(opts.get("limit") or 20)))
+
+    # ── ① 规划英文检索式 ──
+    plan = None
     try:
-        recs = sources.search(q, sources=srcs, limit=limit, year_from=None, year_to=None)
+        plan = queryplan.plan_query(topic, model_quick_ask=model.quick_ask)
     except Exception as e:
-        return {"status": "fail", "error": "检索失败：%s" % e}
-    recs.sort(key=lambda r: (-(r.get("citations") or 0), -(r.get("year") or 0)))
-    cache["query"] = q
+        plan = None
+        _plan_err = str(e)[:100]
+    if not plan or not plan.get("queries"):
+        plan = {"queries": [topic], "mode": "passthrough",
+                "keywords_en": [], "keywords_zh": [], "note": "检索式规划失败，已用原文"}
+
+    queries = plan["queries"]
+    # ── ② 逐条检索 → 合并去重 ──
+    per = max(3, min(30, int(round(float(limit) / max(1, len(queries)) * 1.6)) + 3))
+    all_recs = []
+    errs = []
+    for q in queries:
+        try:
+            rs = sources.search(q, sources=srcs, limit=per)
+            all_recs.extend(rs)
+        except Exception as e:
+            errs.append("%s: %s" % (q[:24], str(e)[:60]))
+    try:
+        all_recs = sources.dedup(all_recs)
+    except Exception:
+        pass
+
+    # ── ③ 相关性过滤（只在规划出英文关键词时做；passthrough 不做，避免误杀） ──
+    # 用 queryplan.relevance2 的分层分数：要求「研究对象类」命中（LLM/模型…），
+    # 同时命中「主题类」（攻击/舆情/偏移/防御…）才给高分。单纯数关键词个数会放过
+    # 一堆泛 LLM 综述（天然含 model+detection），也放过 "covert colonialism"
+    # 这类纯词形巧合——分层能把这两类都挡在外面。
+    kws = plan.get("keywords_en") or []
+    stats = {}
+    if kws and plan.get("mode") != "passthrough":
+        scored = []
+        for r in all_recs:
+            s, why = queryplan.relevance2(r, kws)
+            scored.append((s, r, why))
+        scored.sort(key=lambda x: (-x[0], -(x[1].get("citations") or 0),
+                                   -(x[1].get("year") or 0)))
+        # 门槛 2：保住「对象+主题」与「仅对象」，丢掉纯词形巧合；
+        # 若保住的不足 8 条则降到1，避免精读环节没料可用。
+        keep = [(s, r, w) for s, r, w in scored if s >= 2]
+        if len(keep) < 8:
+            keep = [(s, r, w) for s, r, w in scored if s >= 1]
+        stats = {"kept": len(keep), "dropped": len(all_recs) - len(keep),
+                 "top": sum(1 for s, _r, _w in keep if s >= 3)}
+        all_recs = [r for _s, r, _w in keep]
+    else:
+        # passthrough（英文题目直传）没有相关性分可用，退回按被引/年份排
+        all_recs.sort(key=lambda r: (-(r.get("citations") or 0), -(r.get("year") or 0)))
+
+    recs = all_recs
+    # 注意：此处**不能**再按 citations 重排一次——那会把上面按相关性排好的顺序覆盖掉。
+    # V138 实测踩过：排序纯按被引数时，「DDoS 攻击检测」「Is Your LLM Outdated（时间泛化）」
+    # 这类高被引但只沾边的文献排在最前，真正对口的「LLM 攻击 × 舆情偏移」交叉文献全被埋到
+    # 后面——而后面要拿这些去做对比矩阵与精读，等于喂了错的料。
+    # 相关性为主键、被引与年份为辅的排序已在上面做完。
+    cache["query"] = topic
+    cache["query_en"] = queries
+    cache["query_plan"] = {"mode": plan.get("mode"), "note": plan.get("note"),
+                           "keywords_en": kws, "keywords_zh": plan.get("keywords_zh")}
     cache["records"] = [_trim(r) for r in recs]
     if not recs:
-        return {"status": "warn", "note": "检索无结果（可能断网，或检索式过窄）——可改检索式后重跑"}
-    return {"status": "ok", "note": "命中 %d 条（检索式：%s）" % (len(recs), q)}
+        return {"status": "warn",
+                "note": "检索无结果（可能断网，或检索式过窄）——可改检索式后重跑"}
+    note = "命中 %d 条（英文检索式 %d 条·%s）" % (len(recs), len(queries), plan.get("mode"))
+    if stats:
+        note += "，相关性过滤掉 %d 条（对象+主题双命中 %d 条）" % (stats["dropped"], stats["top"])
+    if errs:
+        note += "；%d 条子查询失败" % len(errs)
+    return {"status": "ok", "note": note, "detail": "；".join(queries)}
 
 
 def _trim(r):
@@ -281,17 +491,71 @@ def _abs_of(p):
                                 str(p.get("year") or ""), p.get("abstract") or ""] if x).strip()
 
 
+# 精读选取用的方向权重：题目里的**落点词**比通用词重要得多。
+# 「舆情/opinion/sentiment/drift」这类决定研究对象的词，命中一个就说明这篇在讲本题；
+# 而「detection/defense」几乎每篇安全文献都有，命中它区分度极低。
+_DIGEST_TOPIC = [
+    r"opinion", r"sentiment", r"social media", r"social network", r"weibo",
+    r"microblog", r"twitter", r"reddit", r"rumou?r", r"fake news", r"misinformation",
+    r"drift", r"concept drift", r"distribution shift", r"task shift",
+    r"out-of-distribution", r"\bood\b", r"generaliz", r"generalisation",
+    r"cross-domain", r"cross-platform", r"domain adaptation", r"transfer learning",
+    r"attribution", r"explainab", r"credibility", r"cognitiv", r"perception",
+    r"covert", r"stealth", r"implicit", r"calibrat", r"uncertainty",
+]
+_DIGEST_FILLER = [
+    r"detect", r"defen[cs]e", r"robust", r"attack", r"adversarial", r"backdoor",
+    r"survey", r"framework", r"model", r"network",
+]
+
+
+def _rank_for_digest(recs, cache):
+    """按「与题目方向的贴近度」给精读候选重排（就地返回新list，不改 cache）。
+
+    打分 = 落点词命中数 × 3 + 通用词命中数。
+    为什么不用 queryplan.relevance2：那个分数把「检测/防御」与「舆情/漂移」等价看待，
+    而实际上前者是安全文献的通用词、后者才决定本题方向。本题里两者都是 score 3，
+    结果 16 篇 DDoS/后门检测压过了 6 篇舆情文献。精读要的不是"最相关"，
+    而是**最能代表题目方向**的那几篇。
+    """
+    blob_all = " ".join([(cache.get("query") or ""),
+                         (cache.get("query_plan") or {}).get("note") or ""]).lower()
+    scored = []
+    for p in recs or []:
+        blob = ("%s %s" % (p.get("title") or "", (p.get("abstract") or "")[:600])).lower()
+        top = sum(1 for k in _DIGEST_TOPIC if re.search(k, blob))
+        fill = sum(1 for k in _DIGEST_FILLER if re.search(k, blob))
+        # 题目自己也强调的词，加权
+        bonus = 0
+        for m in re.findall(r"[a-z]{5,}", blob_all):
+            if m in blob:
+                bonus += 1
+        scored.append((-(top * 3 + min(fill, 3) + bonus), p))
+    scored.sort(key=lambda x: x[0])
+    return [p for _s, p in scored]
+
+
 def _run_digest(by, opts, cache):
     if not model.status()["ok"]:
         return {"status": "blocked", "needs": "ai", "error": "精读分析需要 AI。" + _AI_HINT}
     recs = cache.get("records") or []
     if not recs:
         return {"status": "skip", "note": "没有检索结果，跳过精读"}
-    # 取前 N 篇有摘要的；缺摘要时尝试自动补齐
     top_n = max(1, min(8, int(opts.get("digest_n") or 3)))
-    pool = [p for p in recs if len((p.get("abstract") or "").strip()) >= 80]
+
+    # V138 修：精读池**不能直接取 recs 前 N 条**。
+    # recs 已按 (相关性, 被引, 年份) 排过，而同一相关性档位内**被引数是实际排序依据**，
+    # 于是「被引很高但主题偏离」的文献会霸占精读位。
+    # 实测后果（本题）：精读读到的是《BERT 仇恨言论检测》《BAIT 后门扫描》
+    # 《IoT 网络攻击预测》，而真正对口的《Sentiment Drift Detection in Real Time Twitter》
+    # 《Message Injection Attack on Rumor Detection》一篇没读到——精读结论因此答非所问。
+    #
+    # 修法：先按「与题目方向的语义贴近度」重排（覆盖检索式关键词 + 题目自身关键词），
+    # 再从最贴近的开始取，而不是从被引最高的开始。
+    ranked = _rank_for_digest(recs, cache)
+    pool = [p for p in ranked if len((p.get("abstract") or "").strip()) >= 80]
     if len(pool) < top_n:
-        for p in recs:
+        for p in ranked:
             if len(pool) >= top_n:
                 break
             if p in pool:
@@ -375,7 +639,9 @@ def _run_socratic(by, opts, cache):
             % (direction,
                ("个人研究画像：" + _prof_md) if _prof_md else "",
                evidence[:5000])).strip()
-    r = wb.skill_run("socratic_idea", builtin.prefix("topic-inquiry") + "\n\n" + body)
+    # v1.15.2：鸭博士每次自动前置（与 paperflow._ai 同口径），覆盖选题链路
+    r = wb.skill_run("socratic_idea",
+                     builtin.prefix("yaboshi") + "\n\n" + builtin.prefix("topic-inquiry") + "\n\n" + body)
     if not r.get("ok"):
         return {"status": "fail", "error": r.get("error") or "问询生成失败"}
     cache["socratic_md"] = r.get("reply") or ""
@@ -425,7 +691,10 @@ def _run_topic(by, opts, cache):
                ("个人研究画像（优先贴合其中的技术积累）：" + prof_md) if prof_md else "",
                (cache.get("digest_summary") or cache.get("digest_md") or "")[:6000], soc[:6000]))
     try:
-        raw = model.quick_ask(body, system=builtin.prefix("topic-inquiry") + "\n\n" + _TOPIC_SYS,
+        raw = model.quick_ask(body,
+                              system=builtin.prefix("yaboshi") + "\n\n"
+                              + builtin.prefix("topic-inquiry") + "\n\n" + _TOPIC_SYS
+                              + "\n\n【格式优先】只输出要求的 JSON，技能约束不得改变输出格式。",
                               max_tokens=2000, temperature=0.3,
                               timeout=300)  # 题目 JSON 较长，glm 等模型生成慢，放宽超时
         data = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
@@ -496,19 +765,23 @@ def _topic_md(t):
     return "\n".join(lines)
 
 
-def _run_review(by, opts, cache):
-    """把「合格题目」提交人工审核（BPM 流程中心）——**可选环节**：默认不送审，
-    由用户在界面上主动勾选「提交人工审批」后才发起。"""
+def review_payload(by, cache):
+    """组装「论文选题审核」流程实例的标题与表单。
+
+    自动送审（_run_review）与事后手动送审（submit_review）共用同一套组装与
+    前置校验，避免两条路径的规则漂移。
+
+    返回 (err, def_id, title, form)：err 非空表示不应送审，原因为 err。
+    """
     t = cache.get("topic") or {}
     if not t.get("topic"):
-        return {"status": "skip", "note": "尚无题目，不提交审核"}
+        return "尚无合格题目，暂无可送审的内容", None, "", {}
     if not t.get("qualified"):
-        return {"status": "skip", "note": "题目尚未通过苏格拉底问询（不合格），**按规则不提交人工审核**"}
-    if not opts.get("auto_review"):
-        return {"status": "skip", "note": "未勾选「提交人工审批」——按你的设置自动继续，不送审（可随时在流程中心手动发起）"}
+        return ("题目尚未通过苏格拉底问询（不合格）——按规则**不提交人工审核**，"
+                "请先完成问询定题"), None, "", {}
     defn = next((d for d in bpm.def_list(by) if d.get("name") == "论文选题审核"), None)
     if not defn:
-        return {"status": "fail", "error": "找不到内置流程「论文选题审核」，请到「流程中心 → 流程设计」确认"}
+        return "找不到内置流程「论文选题审核」，请到「流程中心 → 流程设计」确认", None, "", {}
     recs = cache.get("records") or []
     evidence = "\n".join("- %s（%s）" % (p.get("title"), p.get("year") or "—")
                         for p in recs[:12] if p.get("title"))
@@ -522,7 +795,63 @@ def _run_review(by, opts, cache):
         "socratic": qa_txt[:4000],
         "evidence": evidence,
     }
-    r = bpm.wf_start(defn["id"], by, title="选题审核：" + t["topic"], form=form,
+    return None, defn["id"], "选题审核：" + t["topic"], form
+
+
+def submit_review(by, tid=None):
+    """把当前（或指定）任务的「合格题目」提交到流程中心。
+
+    用于「论文创作 → 提交人工审批」按钮：用户可随时补送审，不必重跑全流程。
+    成功后就地回写 review_inst 并返回实例号，前端据此引导去「流程中心 → 我的待办」。
+    """
+    tid = (tid or "").strip() or tasks.cur(by)
+    d = dict(_u(by, tid))
+    cache = dict(d.get("cache") or {})
+    err, def_id, title, form = review_payload(by, cache)
+    if err:
+        return {"ok": False, "error": err}
+    r = bpm.wf_start(def_id, by, title=title, form=form,
+                     business_key="TOPIC-" + time.strftime("%Y%m%d%H%M%S"))
+    if not r.get("ok"):
+        return {"ok": False, "error": r.get("error") or "提交审核失败"}
+    inst = r.get("instance") or {}
+    iid = inst.get("id") or ""
+    # 回写实例号 + 环节状态，让界面上「⑤ 提交人工审核」显示为已完成
+    cache["review_inst"] = iid
+    st = d.get("stages") or {}
+    st["review"] = {"status": "ok", "ts": _now(), "inst_id": iid,
+                    "note": "已提交人工审核（流程实例 %s）——审核在「🔀 流程中心 → 我的待办」" % iid}
+    d["stages"] = st
+    d["cache"] = _slim_cache(cache)
+    d["review_inst"] = iid
+    d["ts"] = _now()
+    _set_user(by, d, tid)
+    try:
+        runlog.step("⑤ 提交人工审核（流程中心）", "ok",
+                    "已提交人工审核（流程实例 %s）" % iid)
+    except Exception:
+        pass
+    # 流程实例的当前处理人（前端据此提示「谁需要审核」）
+    handlers = []
+    try:
+        handlers = [x.get("name") for x in bpm.todo(by)] or []
+    except Exception:
+        pass
+    return {"ok": True, "inst_id": iid, "title": title, "form": form,
+            "def_name": "论文选题审核", "status": inst.get("status") or "running",
+            "handlers": handlers, "task_id": tid,
+            "note": "已提交人工审核（流程实例 %s）——请到「🔀 流程中心 → 我的待办」处理" % iid}
+
+
+def _run_review(by, opts, cache):
+    """把「合格题目」提交人工审核（BPM 流程中心）——**可选环节**：默认不送审，
+    由用户在界面上主动勾选「提交人工审批」后才发起。"""
+    err, def_id, title, form = review_payload(by, cache)
+    if err:
+        return {"status": "skip", "note": err}
+    if not opts.get("auto_review"):
+        return {"status": "skip", "note": "未勾选「提交人工审批」——按你的设置自动继续，不送审（可随时在流程中心手动发起）"}
+    r = bpm.wf_start(def_id, by, title=title, form=form,
                      business_key="TOPIC-" + time.strftime("%Y%m%d%H%M"))
     if not r.get("ok"):
         return {"status": "fail", "error": r.get("error") or "提交审核失败"}
@@ -540,65 +869,126 @@ _RUNNERS = {
 
 
 # ================================================================ 编排
-def _mark_guide(by, stages):
-    """把成功环节回写「论文十步走」进度（对话 ↔ 十步走 联动的关键）。"""
-    per_step = {}
+def _guide_map():
+    """「写作向导」步骤 → 对应的选题链路环节（同一步骤可对应多个环节）。"""
+    m = {}
     for s in STAGES:
-        per_step.setdefault(s["step"], []).append((stages.get(s["id"]) or {}).get("status"))
-    done = wb.guide_load(by) or {}
-    changed = False
-    for step, sts in per_step.items():
-        if any(x in ("fail", "blocked", "warn") for x in sts):
-            continue
-        if any(x == "ok" for x in sts):
-            if not done.get(step):
-                done[step] = _now()
-                changed = True
-    if changed:
-        wb.guide_save(by, done)
-    return done
+        m.setdefault(s["step"], []).append(s["id"])
+    return m
+
+
+def _mark_guide(by, stages, tid=None):
+    """把环节状态回写「写作向导」十步走（判定规则见 wb.guide_mark，与 paperflow 共用）。"""
+    return wb.guide_mark(by, _guide_map(), stages, tid)
 
 
 def run(by, opts=None):
-    """跑全流程。opts: {topic, full, resume_text, query, sources, limit, collect_n,
-    matrix_max, digest_n, folder_name, auto_review, only:[stage_id], force:bool}
+    """跑全流程。
 
-    full=True：题目产出合格（或用户直定题目）后自动贯通「论文全流程」：
+    opts: {topic, input_type, ask_when_topic, full, resume_text, query, sources, limit,
+           collect_n, matrix_max, digest_n, folder_name, auto_review, only:[stage_id],
+           force:bool, model:<profile_id>, task_id:<tid>, new_task:bool}
+
+    输入类型（input_type）——这是「题目合格性」纪律的关键：
+      · "direction"（默认）：topic 字段里填的是**研究方向**。必须走完整链路
+        定方向 → 调研 → 精读 → **苏格拉底问询 → 生成合格题目**，问询环节不跳过。
+      · "topic"：topic 字段里填的是**完整题目**。默认跳过问询定题；
+        若 ask_when_topic=True，则仍执行「苏格拉底问询 → 生成合格题目」做合格性检验与收敛。
+
+    full=True：题目产出合格后自动贯通「论文全流程」：
     苏格拉底问询（沿用选题问询，不重复）→ 实验 → 论文 → 盲审修改 → 查重 → Word 终稿 → 存入「我的论文」。"""
     opts = opts or {}
     only = [x for x in (opts.get("only") or []) if x in _STAGE_BY_ID]
     force = bool(opts.get("force"))
     full = bool(opts.get("full"))
-    given_topic = (opts.get("topic") or "").strip()
-    prev = _u(by)
+    given_input = (opts.get("topic") or "").strip()
+    input_type = (opts.get("input_type") or "").strip().lower()
+    if input_type not in ("direction", "topic"):
+        input_type = "topic" if given_input else "direction"
+    _awt = opts.get("ask_when_topic")
+    ask_on_topic = bool(_awt) and str(_awt).lower() not in ("0", "false", "none", "no", "off")
+    if input_type == "direction":
+        ask_on_topic = False          # 只给方向 → 一律走问询，用户无需选择
+    is_direct_topic = (input_type == "topic")
+    # 「题目已给定且不做问询」→ 这些环节跳过（仅此情形才允许跳过问询）
+    skip_given = is_direct_topic and not ask_on_topic
+    given_topic = given_input if is_direct_topic else ""
+
+    # —— 归属任务档案：新建 or 复用当前 ——
+    tid = (opts.get("task_id") or "").strip()
+    if opts.get("new_task") or not tid:
+        if opts.get("new_task") or not tasks.cur(by):
+            tid = tasks.ensure(by, bootstrap_title=given_input[:80])
+        else:
+            tid = tasks.cur(by)
+    if not tasks.get(by, tid):
+        tid = tasks.ensure(by, bootstrap_title=given_input[:80]) or tid
+    # —— 本轮模型：选中即切换全局激活模型（并记录到本任务）——
+    _model_name = ""
+    _model_id = str(opts.get("model") or "").strip()
+    if _model_id.startswith("profile:"):      # 前端模型下拉的 id 形如 profile:pXXXX
+        _model_id = _model_id.split(":", 1)[1]
+    if _model_id:
+        try:
+            ok, res = model.activate_profile(_model_id)
+            if ok:
+                _model_name = res.get("profile_name") or res.get("model") or ""
+        except Exception:
+            pass
+    _mm = model.status()
+    _model_name = _model_name or _mm.get("profile_name") or _mm.get("model") or ""
+    _meta = {"input_type": input_type, "model_id": _model_id, "model_name": _model_name}
+    if given_input:
+        _meta["title"] = given_input[:160]
+    if input_type == "direction":
+        _meta["direction"] = given_input[:300]
+    try:
+        tasks.patch(by, tid, _meta)
+    except Exception:
+        pass
+
+    prev = _u(by, tid)
     stages = dict(prev.get("stages") or {})
     cache = dict(prev.get("cache") or {})
-    # 直定题目模式：题目已给定 → 不再自动定方向/定题/送审，检索直接以题目为检索式
-    if given_topic and full and not only:
-        prev_t = prev.get("topic")
-        prev_name = prev_t.get("topic") if isinstance(prev_t, dict) else (prev_t or "")
-        if prev_name and given_topic != str(prev_name).strip():
-            # 换了新题目：清空旧流程状态，防止旧文献/旧题目混入新项目
-            stages, cache = {}, {}
+    # 直接给题目：不再自动定方向/送审，检索以题目为检索式（换题目则清空旧流程状态）
+    #
+    # V138 修：原来整个块被 `full and not only` 一起挡住，导致 opts["query"] 永远不赋值。
+    # 于是走「重跑指定环节」（only=["search",...]）时，_run_search 拿到空检索式，
+    # search 环节**必然skip** —— 「重跑指定环节」这个官方功能对检索环节实际是坏的。
+    # 拆成两件事：换题目时清空状态仍要求 full（局部重跑不该清空别人的进度），
+    # 但给检索式赋值必须无条件做。
+    if is_direct_topic and given_topic:
+        if full and not only:
+            prev_t = prev.get("topic")
+            prev_name = prev_t.get("topic") if isinstance(prev_t, dict) else (prev_t or "")
+            if prev_name and given_topic != str(prev_name).strip():
+                stages, cache = {}, {}
         cache["direction"] = cache.get("direction") or given_topic
         if not opts.get("query"):
             opts["query"] = given_topic
+    # 只给方向：把方向交给「定方向」环节，并作为检索式兜底；**不清空、不跳过问询**
+    if input_type == "direction" and given_input and not only:
+        if not (opts.get("resume_text") or "").strip():
+            opts["resume_text"] = given_input
+        cache["direction"] = cache.get("direction") or given_input
+        if not opts.get("query"):
+            opts["query"] = given_input
     cache["direction"] = cache.get("direction") or prev.get("direction") or ""
     results = {}
     try:
         _planned = only or [x["id"] for x in STAGES
                             if force or (stages.get(x["id"]) or {}).get("status") != "ok"]
         runlog.begin("论文全流程" if full else "选题全流程",
-                     title=given_topic or cache.get("direction") or "",
+                     title=cache.get("direction") or given_topic or "",
                      note="一键全流程" if not only else "重跑指定环节",
-                     total=len(_planned))
+                     total=len(_planned), task_id=tid)
     except Exception:
         pass
 
     for sid in _STAGE_ORDER:
-        if given_topic and full and sid in ("direction", "socratic", "topic", "review") and not only:
+        if skip_given and full and sid in ("direction", "socratic", "topic", "review") and not only:
             results[sid] = stages[sid] = {"status": "skip", "ts": _now(),
-                                          "note": "题目已由用户给定，本环节跳过"}
+                                          "note": "题目已由用户直接给定且未勾选「仍做苏格拉底问询」，本环节跳过"}
             continue
         st = _STAGE_BY_ID[sid]
         if only and sid not in only:
@@ -645,14 +1035,23 @@ def run(by, opts=None):
     pf_result = None
     if full:
         t = cache.get("topic") or {}
-        topic = given_topic or (t.get("topic") if isinstance(t, dict) else "")
+        topic = given_topic or ""
+        if not topic and isinstance(t, dict):
+            # 题目 JSON 的 schema 里 `topic` 是中文、`topic_en` 才是英文。
+            # 英文稿若沿用中文题目，写作环节会把整篇带成中文（实测：题目「基于拓扑深度漂移…」
+            # → 初稿 236 字中文混在英文摘要里），所以 lang=en 时必须取英文题目。
+            _lang = str(opts.get("lang") or "zh").strip().lower()
+            if _lang.startswith("en"):
+                topic = (t.get("topic_en") or "").strip()
+            if not topic:
+                topic = (t.get("topic") or "").strip()
         if not topic:
             results["paperflow"] = {"status": "blocked", "ts": _now(),
                                     "error": "未能获得合格题目（需先完成苏格拉底问询定题），无法贯通论文全流程"}
         else:
             try:
                 import paperflow as _pf
-                pf_opts = {"topic": topic, "force": force}
+                pf_opts = {"topic": topic, "force": force, "task_id": tid}
                 # 把方向描述传给论文侧，供苏格拉底问询补足上下文（直定题目时尤其关键）
                 if opts.get("resume_text"):
                     pf_opts["direction"] = str(opts["resume_text"]).strip()[:1500]
@@ -662,10 +1061,22 @@ def run(by, opts=None):
                 # 论文语言（zh 中文 / en 英文，供英文会议如 IIHMSP 使用）
                 if opts.get("lang"):
                     pf_opts["lang"] = str(opts["lang"]).strip()
+                # 版式模板（zh/lncs/ieee/elsevier）——必须与语言一起透传，
+                # 否则论文侧会按 lang=="en" 回落成 LNCS，选的刊白选。
+                if opts.get("template"):
+                    pf_opts["template"] = str(opts["template"]).strip()
+                # 实验数据集（真实数据）——漏传的后果极严重：论文侧 `_selected_datasets`
+                # 取不到 → `real=False` → 兜底退回**内置仿真脚本**（写死的「图增强双层信任 IDS」），
+                # 产出一篇与本次题目无关、且与旧论文雷同的稿子。实测踩到（2026-10-14）。
+                if opts.get("datasets"):
+                    pf_opts["datasets"] = list(opts["datasets"])
                 if not given_topic and isinstance(t, dict) and (t.get("qa") or []):
                     # 沿用选题阶段的逐条问询，避免对同一题目重复问询
                     pf_opts["inherit_qa"] = t.get("qa") or []
                     pf_opts["inherit_claims"] = t.get("innovations") or []
+                if is_direct_topic and not ask_on_topic:
+                    # 直定题目且未做问询：让论文侧自行完成问询（不得无问询直接成文）
+                    pf_opts.pop("inherit_qa", None)
                 pf_result = _pf.run(by, pf_opts)
                 results["paperflow"] = {"status": "ok", "ts": _now(),
                                         "note": "论文全流程已贯通执行（阶段明细见论文阶段表）"}
@@ -684,19 +1095,47 @@ def run(by, opts=None):
         "review_inst": cache.get("review_inst") or "",
         "ts": _now(),
     }
-    _set_user(by, data)
-    guide = _mark_guide(by, stages)
+    _set_user(by, data, tid)
+    # 题目定稿后，把任务标题刷新为真正的论文题目（方向模式下初始标题是方向描述）
+    try:
+        _t = cache.get("topic") or {}
+        if isinstance(_t, dict) and _t.get("topic"):
+            tasks.patch(by, tid, {"title": str(_t["topic"])[:160],
+                                  "title_en": str(_t.get("topic_en") or "")[:200]})
+    except Exception:
+        pass
+    guide = _mark_guide(by, stages, tid)
+    _st = state(by, tid)
     if not full:
         try:
             runlog.end(ok=True, note="选题流程结束：%d 个环节已完成" % len(
                 [x for x in stages.values() if (x or {}).get("status") == "ok"]))
         except Exception:
             pass
-    return {"ok": True, "stages": state(by)["stages"], "results": results,
+    else:
+        # —— 跑完归零：把该任务的**进度**清回「未开始（第一步）」——
+        # 必须在 runlog 收尾**之前**做：前端是"看到 running 变 false 才去刷面板"的，
+        # 归零若晚于收尾，页面会先读到旧进度、把"未开始"又画成上一轮的样子。
+        # 只清进度、保留 cache（实验/文献等已产出知识），失败/受阻则保留现场便于排查。
+        try:
+            _pf_ok = (results.get("paperflow") or {}).get("status") == "ok"
+            if _pf_ok and not _bad_stages(stages) and not _bad_stages(
+                    (_pf._u(by, tid).get("stages") or {})):
+                reset_progress(by, tid)   # 内含"跑完瘦身"（保留检索痕迹）+ 归零
+        except Exception:
+            pass
+        # 全流程的收尾本应由 paperflow 负责；但 paperflow 提前返回（如题目缺失、
+        # 阶段全就绪而直接 exit）时不会走到它的 runlog.end()，runlog 就会永远停在
+        # running=True。此处兜底，否则超过 STALE_SEC 后前端误报「已中断」。
+        try:
+            runlog.finish_if_running(ok=True, note="论文全流程结束")
+        except Exception:
+            pass
+    return {"ok": True, "stages": _st["stages"], "results": results,
             "topic": data["topic"], "direction": data["direction"],
             "review_inst": data["review_inst"], "guide_steps": guide,
-            "paperflow": pf_result,
-            "report_md": report_md(state(by)), "cache": state(by)["cache_counts"]}
+            "paperflow": pf_result, "task_id": tid,
+            "report_md": report_md(_st), "cache": _st["cache_counts"]}
 
 
 def _slim_cache(cache):
@@ -707,6 +1146,40 @@ def _slim_cache(cache):
     for k in ("matrix_md", "digest_md", "socratic_md"):
         if out.get(k) and len(out[k]) > 20000:
             out[k] = out[k][:20000]
+    return out
+
+
+# ================================================================ 跑完瘦身
+# 用户口径：「选题链路」的缓存也在跑完时瘦身，但**保留检索痕迹**——
+# 调研记录只留题名/年份/来源/链接等（去掉摘要正文），精读与对比矩阵压成简版开头。
+# 这样记录页仍能看到"搜过什么、找到什么、读过什么"，而 json 不再随论文数量线性膨胀。
+_PC_ARCHIVE_KEEP = ("direction", "query", "query_en", "query_plan", "folder_id", "folder_name")
+_PC_REC_KEEP = ("title", "year", "venue", "source", "citations", "link", "doi")
+_PC_TEXT_CAP = {"digest_summary": 3000, "socratic_md": 1500, "matrix_md": 1200, "digest_md": 800}
+_PC_LOCAL_TEXT = ("folder_id", "folder_name", "query", "query_en", "direction")
+
+
+def _archive_cache(cache):
+    """跑完瘦身的选题链路缓存（保留检索痕迹的简版）。"""
+    src = cache or {}
+    out = {k: src[k] for k in _PC_ARCHIVE_KEEP if k in src and src[k] not in (None, "", [], {})}
+    recs = src.get("records") or []
+    if recs:
+        out["records"] = [{k: r.get(k) for k in _PC_REC_KEEP
+                           if isinstance(r, dict) and r.get(k) not in (None, "")}
+                          for r in recs if isinstance(r, dict)]
+        out["records_n"] = len(out["records"])
+        out["records_note"] = ("跑完已瘦身：保留题名/年份/来源/链接等检索痕迹，"
+                               "移除摘要正文（论文数字与参考文献以终稿为准）")
+    for k, cap in _PC_TEXT_CAP.items():
+        v = src.get(k)
+        if isinstance(v, str) and v.strip():
+            out[k] = v[:cap] + ("\n\n…（跑完已瘦身，仅保留开头；完整内容见论文终稿）"
+                                if len(v) > cap else "")
+    for k in ("topic", "review_inst", "ts"):
+        if k in src and src[k] not in (None, "", [], {}):
+            out[k] = src[k]
+    out["archived_at"] = _now()
     return out
 
 
@@ -725,6 +1198,12 @@ def report_md(st):
         lines += ["", "**研究方向**：%s" % st["direction"]]
     if st.get("query"):
         lines += ["", "**检索式**：%s" % st["query"]]
+    qe = (st.get("cache") or {}).get("query_en") or []
+    if qe:
+        # V138：记录页要能看见「中文题目被规划成了哪些英文检索式」——
+        # 这是判断检索质量的第一手依据，出问题时不用再去猜源在哪。
+        lines += ["", "**英文检索式（自动规划）**："]
+        lines += ["%d. `%s`" % (i, q) for i, q in enumerate(qe, 1)]
     t = st.get("topic")
     if t:
         lines += ["", _topic_md(t)]
@@ -739,14 +1218,22 @@ def report_md(st):
     return "\n".join(lines)
 
 
-def records_md(by):
+def records_md(by, tid=None):
     """把选题链路的**运行记录**（方向 / 调研 / 精读 / 问询定题）渲染成 Markdown，
-    供「文献检索 / 论文精读」页的「查看运行记录」按钮展示，让成果在对应模块可见。"""
-    st = state(by)
-    u = _u(by)
+    供「文献检索 / 论文精读」页的「查看运行记录」按钮展示，让成果在对应模块可见。
+    tid 指定历史任务时展示该任务当年的记录（不传则当前任务）。"""
+    st = state(by, tid)
+    u = _u(by, tid)
     cache = u.get("cache") or {}
     stages = {s.get("id"): s for s in (st.get("stages") or [])}
     lines = ["# 选题链路运行记录", ""]
+    _tk = tasks.get(by, st.get("task_id") or tid)
+    if _tk:
+        lines += ["> **任务**：%s ｜ 类型：%s ｜ 创建：%s ｜ 状态：%s%s"
+                  % (_tk.get("title") or "（未命名）",
+                     "研究方向" if _tk.get("input_type") == "direction" else "完整题目",
+                     _tk.get("created") or "—", _tk.get("status_label") or "—",
+                     ("　｜　盲审得分：%s" % _tk.get("score")) if _tk.get("score") else ""), ""]
 
     def sec(title):
         lines.extend(["", "## %s" % title, ""])

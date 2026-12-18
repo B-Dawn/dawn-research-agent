@@ -31,7 +31,10 @@ def _now():
 
 def _empty():
     return {"running": False, "kind": "", "title": "", "started_at": "", "updated_at": "",
-            "finished_at": "", "steps": [], "events": [], "result": {}, "seq": 0}
+            "finished_at": "", "steps": [], "events": [], "result": {}, "seq": 0,
+            # 归属的「论文任务」id：跑完后前端据此把**该任务**的链路状态归零，
+            # 而不是把当前下拉选中的任务当成刚跑完的那一个（用户可能中途切了任务）。
+            "task_id": ""}
 
 
 def _load():
@@ -97,7 +100,7 @@ def _beat(started_at):
             return
 
 
-def begin(kind, title="", note="", total=0):
+def begin(kind, title="", note="", total=0, task_id=""):
     """开始一次运行（若已在运行，则追加一条事件而不重置）。"""
     _LAST["t"] = time.time()
 
@@ -106,12 +109,19 @@ def begin(kind, title="", note="", total=0):
             _event(d, "（续跑）%s%s" % (note or "", ("｜" + title) if title else ""))
             if title:
                 d["title"] = title
+            if task_id:
+                d["task_id"] = task_id
+            # 全流程会分两段各自 begin（选题链路 → 论文链路）。分母必须**累加**，
+            # 否则第二段的环节数没有计入分母，进度会一直停在 100%（看似跑完其实还在跑）。
+            if total:
+                d["total"] = int(d.get("total") or 0) + int(total or 0)
             return
         fresh = _empty()
         d.clear()
         d.update(fresh)
         d.update({"running": True, "kind": kind or "全流程", "title": title or "",
-                  "started_at": _now(), "total": int(total or 0)})
+                  "started_at": _now(), "total": int(total or 0),
+                  "task_id": task_id or ""})
         _event(d, "启动：%s%s" % (kind or "全流程", ("｜" + title) if title else ""))
     d = _mutate(fn)
     try:
@@ -154,6 +164,22 @@ def end(ok=True, note="", outputs=None):
     return _mutate(fn)
 
 
+def finish_if_running(ok=True, note=""):
+    """兜底收尾：**仅当仍处于 running** 时才写结束。
+
+    为什么需要：全流程（full=True）的收尾由 paperflow 负责，但 paperflow 若提前
+    返回或未走到自己的 runlog.end()，runlog 会永远停在 running=True；心跳线程随
+    之结束，超过 STALE_SEC 后前端就会把一次**已正常结束**的运行显示成
+    「已中断（进程可能被终止）」。所以每个后台执行入口都要在退出前调用本函数。
+    """
+    try:
+        if not _load().get("running"):
+            return _load()
+    except Exception:
+        return _load()
+    return end(ok=ok, note=note or "全流程结束")
+
+
 def get():
     """给前端：附带 running 有效性判定与派生字段。"""
     d = _load()
@@ -189,6 +215,7 @@ def get():
             "total_planned": total,
             "interrupted": bool(d.get("running")) and stale,
             "kind": d.get("kind") or "", "title": d.get("title") or "",
+            "task_id": d.get("task_id") or "",
             "current": cur, "elapsed_sec": elapsed,
             "started_at": d.get("started_at") or "", "updated_at": d.get("updated_at") or "",
             "finished_at": d.get("finished_at") or "",

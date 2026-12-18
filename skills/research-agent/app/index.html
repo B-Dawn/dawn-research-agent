@@ -4,31 +4,60 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>破晓 · 科研工作台 v__APP_VERSION__</title>
+<meta name="theme-color" content="#f3f3f4">
+<!-- 破晓 logo（内联 SVG，零外部依赖）：纸底圆角方 + 墨色外圈 + 地平线 + 半升的日 -->
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiI+PHJlY3Qgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIiByeD0iNyIgZmlsbD0iI2Y3ZjdmOCIvPjxjaXJjbGUgY3g9IjE2IiBjeT0iMTYiIHI9IjEyLjkiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzEyMTMxNiIgc3Ryb2tlLXdpZHRoPSIyLjYiLz48cGF0aCBkPSJNNS45IDIxLjNoMjAuMiIgc3Ryb2tlPSIjMTIxMzE2IiBzdHJva2Utd2lkdGg9IjIuNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+PHBhdGggZD0iTTEwIDIxLjNhNiA2IDAgMCAxIDEyIDB6IiBmaWxsPSIjMTIxMzE2Ii8+PC9zdmc+">
 <style>
   :root{
-    /* 默认皮肤：白蓝（清爽） */
+    /* 默认皮肤：黑白（黑 / 白 / 灰）——整站无彩度。
+       注意：这里是 `<html>` 还没挂 data-skin 时（首屏、JS 未执行）的底色，
+       所以默认主题必须写在这里，否则会先闪一下别的颜色再被 JS 切走。 */
+    --bg:#f3f3f4; --panel:#ffffff; --panel2:#f7f7f8; --border:#e3e3e6;
+    --text:#121316; --muted:#6b6f76; --accent:#1b1c1f; --accent2:#41454b;
+    --accent-soft:rgba(18,19,22,.07); --shadow:0 1px 2px rgba(0,0,0,.05);
+    --warn:#7c6420; --err:#8d2f2f; --ok:#2f6b45; --code-bg:#141518; --code-fg:#e9e9ec;
+    /* 墨色（主按钮/字标用）+ 发丝线（替代发光描边）——全局视觉基调 */
+    --ink:#121316; --ink-fg:#ffffff; --hair:rgba(18,19,22,.14); --hair-strong:rgba(18,19,22,.30);
+    --serif:"Source Han Serif SC","Noto Serif SC","Songti SC","STSong",Georgia,"Times New Roman",serif;
+  }
+  html[data-skin="blue"]{
     --bg:#eef3fb; --panel:#ffffff; --panel2:#f3f7fd; --border:#d8e3f4;
     --text:#1e2a3d; --muted:#647899; --accent:#2563eb; --accent2:#0ea5e9;
-    --accent-soft:rgba(37,99,235,.10); --shadow:0 6px 22px rgba(37,99,235,.10);
+    --accent-soft:rgba(37,99,235,.10); --shadow:0 1px 2px rgba(20,26,34,.04);
     --warn:#d97706; --err:#dc2626; --ok:#16a34a; --code-bg:#0f172a; --code-fg:#e2e8f0;
+    --ink:#151a22; --ink-fg:#ffffff; --hair:rgba(20,26,34,.13); --hair-strong:rgba(20,26,34,.24);
   }
   html[data-skin="dark"]{
     --bg:#0d1320; --panel:#141d2e; --panel2:#1b2638; --border:#27324a;
     --text:#e7eefb; --muted:#93a3c2; --accent:#3b82f6; --accent2:#38bdf8;
-    --accent-soft:rgba(59,130,246,.16); --shadow:0 6px 22px rgba(0,0,0,.35);
+    --accent-soft:rgba(59,130,246,.16); --shadow:0 1px 2px rgba(0,0,0,.28);
     --warn:#f59e0b; --err:#f87171; --ok:#34d399; --code-bg:#0a0f1a; --code-fg:#cbd5e1;
+    --ink:#eef3fb; --ink-fg:#101724; --hair:rgba(231,238,251,.15); --hair-strong:rgba(231,238,251,.28);
   }
   html[data-skin="pink"]{
     --bg:#fdf2f6; --panel:#ffffff; --panel2:#fdf4f8; --border:#f5d9e5;
     --text:#3d2230; --muted:#a06b87; --accent:#db2777; --accent2:#f472b6;
-    --accent-soft:rgba(219,39,119,.10); --shadow:0 6px 22px rgba(219,39,119,.10);
+    --accent-soft:rgba(219,39,119,.10); --shadow:0 1px 2px rgba(61,34,48,.04);
     --warn:#d97706; --err:#dc2626; --ok:#16a34a; --code-bg:#2a1420; --code-fg:#fce7f1;
+    --ink:#2c1a24; --ink-fg:#ffffff; --hair:rgba(61,34,48,.14); --hair-strong:rgba(61,34,48,.26);
   }
   html[data-skin="green"]{
     --bg:#eef7f4; --panel:#ffffff; --panel2:#f1f8f5; --border:#d3e8e0;
     --text:#1d2b27; --muted:#5c7a70; --accent:#0d9488; --accent2:#14b8a6;
-    --accent-soft:rgba(13,148,136,.10); --shadow:0 6px 22px rgba(13,148,136,.10);
+    --accent-soft:rgba(13,148,136,.10); --shadow:0 1px 2px rgba(29,43,39,.04);
     --warn:#c2780c; --err:#dc2626; --ok:#16a34a; --code-bg:#0f172a; --code-fg:#e2e8f0;
+    --ink:#16241f; --ink-fg:#ffffff; --hair:rgba(29,43,39,.14); --hair-strong:rgba(29,43,39,.26);
+  }
+  /* 黑白＝默认皮肤（即上面的 :root），因此不需要再写一份 html[data-skin="mono"]——
+     applySkin("mono") 挂上 data-skin="mono" 后没有规则命中，自然回落到 :root。 */
+  /* 水墨黑白：宣纸底色 + 松烟墨，衬线字标更浓，发丝线略重以显"落笔"感 */
+  html[data-skin="ink"]{
+    --bg:#f1efe9; --panel:#fbfaf6; --panel2:#f5f3ed; --border:#e0dcd2;
+    --text:#1b1a17; --muted:#6e695e; --accent:#2b2a26; --accent2:#514c42;
+    --accent-soft:rgba(28,27,24,.07); --shadow:0 1px 2px rgba(28,27,24,.06);
+    --warn:#7a6222; --err:#8b3230; --ok:#3a6448; --code-bg:#232220; --code-fg:#e9e6df;
+    --ink:#1b1a17; --ink-fg:#fbfaf6; --hair:rgba(28,27,24,.16); --hair-strong:rgba(28,27,24,.32);
+    --serif:"Songti SC","STSong","SimSun","Source Han Serif SC","Noto Serif SC",Georgia,serif;
   }
   *{box-sizing:border-box}
   html,body{margin:0;height:100%}
@@ -37,9 +66,17 @@
     font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
     transition:background .25s,color .25s;
   }
-  .layout{display:flex;min-height:100vh}
-  .sidebar{width:216px;background:var(--panel);border-right:1px solid var(--border);padding:18px 0;flex-shrink:0;display:flex;flex-direction:column}
+  .layout{display:flex;min-height:100vh;align-items:flex-start}
+  /* 侧边导航固定：不随页面下滑消失。用 sticky + 自身 100vh 高，
+     导航内容过长时由内层 .nav 自己滚动（不把整页顶长）。 */
+  .sidebar{
+    width:216px;background:var(--panel);border-right:1px solid var(--border);padding:18px 0;
+    flex-shrink:0;display:flex;flex-direction:column;
+    position:sticky;top:0;align-self:flex-start;height:100vh;max-height:100vh;z-index:20;
+  }
   .brand{padding:0 18px 16px;font-weight:700;font-size:15px;border-bottom:1px solid var(--border);color:var(--text)}
+  .brand .brand-row{display:flex;align-items:center;gap:8px}
+  .brand .brand-mark{width:18px;height:18px;flex:none;display:block}
   .brand small{display:block;color:var(--muted);font-weight:400;font-size:11px;margin-top:3px}
   .nav{padding:10px 0;flex:1;overflow:auto}
   .nav button{
@@ -49,6 +86,12 @@
   }
   .nav button:hover{background:var(--panel2);color:var(--text);padding-left:20px}
   .nav button.active{color:var(--accent);background:var(--accent-soft);border-left-color:var(--accent);font-weight:600}
+  /* 一级主入口（工作台 / 论文创作）：全站最重要的两个入口，视觉权重最高 */
+  .nav .nav-main{font-weight:700;font-size:14.5px;color:var(--text);letter-spacing:.015em;padding:11px 18px}
+  .nav .nav-main:hover{padding-left:20px}
+  .nav .nav-main.active{font-weight:700;color:var(--accent);background:var(--accent-soft);border-left-color:var(--accent)}
+  /* 主入口区与下方折叠分组之间用发丝线分隔 */
+  .nav > .nav-group:first-of-type{margin-top:6px;border-top:1px solid var(--border)}
   .main{width:100%;max-width:1120px;margin:0 auto;padding:22px 32px;overflow:visible}
   .mainwrap{flex:1;display:flex;flex-direction:column;min-width:0}
   .topbar{
@@ -81,6 +124,14 @@
   button.run:disabled{opacity:.5;cursor:not-allowed}
   button.ghost{background:transparent;border:1px solid var(--border);color:var(--muted)}
   button.ghost:hover{border-color:var(--accent);color:var(--accent)}
+  /* 登录页主按钮：墨色（不用主题色，去掉"AI 味"） */
+  .gate button.run{background:var(--ink);color:var(--ink-fg);border-radius:2px;letter-spacing:.06em;font-weight:500}
+  .gate button.run:hover{filter:none;opacity:.88}
+  .gate button.ghost{border-color:var(--hair);border-radius:2px;letter-spacing:.06em}
+  /* 「注册新账户 / 返回登录」悬停时**只加深描边、字体颜色保持不变**：
+     原来 hover 会把字色转深（近黑），紧挨墨色主按钮时"两个黑块"互相打架。 */
+  .gate button.ghost:hover{border-color:var(--hair-strong);color:var(--muted)}
+  .gate button.run:focus-visible,.gate button.ghost:focus-visible{outline:2px solid var(--hair-strong);outline-offset:2px}
   .status{margin-top:12px;font-size:12.5px;color:var(--muted)}
   .status.ok{color:var(--ok)} .status.err{color:var(--err)} .status.warn{color:var(--warn)}
   .chip{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11.5px;
@@ -146,8 +197,11 @@
   .skins .lbl{font-size:11px;color:var(--muted);margin-right:2px}
   .skin-btn{width:20px;height:20px;border-radius:50%;border:2px solid var(--border);cursor:pointer;padding:0;transition:.15s}
   .skin-btn[data-skin="blue"]{background:linear-gradient(135deg,#2563eb,#0ea5e9)}
+  .skin-btn[data-skin="pink"]{background:linear-gradient(135deg,#db2777,#f472b6)}
   .skin-btn[data-skin="dark"]{background:linear-gradient(135deg,#1b2638,#3b82f6)}
   .skin-btn[data-skin="green"]{background:linear-gradient(135deg,#0d9488,#14b8a6)}
+  .skin-btn[data-skin="mono"]{background:linear-gradient(135deg,#121316,#8a8f97)}
+  .skin-btn[data-skin="ink"]{background:linear-gradient(135deg,#f1efe9,#2b2a26)}
   .skin-btn.active{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft)}
   .modal-mask{position:fixed;inset:0;background:rgba(15,23,42,.5);display:flex;align-items:center;justify-content:center;z-index:50}
   .modal{width:340px;max-width:92vw;background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:20px}
@@ -201,6 +255,33 @@
   .adv .adv-body{padding:4px 0 14px;border-top:1px solid var(--border)}
   .check-line{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--text);margin-top:12px}
   .check-line input[type=checkbox]{width:auto;margin:0}
+  .ds-block{margin-top:14px;border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--panel)}
+  .ds-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+  .ds-head label{font-size:12.5px;font-weight:600;color:var(--text)}
+  .ds-list{display:flex;flex-direction:column;gap:6px;margin-top:8px;max-height:190px;overflow:auto}
+  .ds-item{display:flex;align-items:flex-start;gap:8px;padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:var(--bg);cursor:pointer}
+  .ds-item:hover{border-color:var(--accent)}
+  .ds-item input[type=checkbox]{width:auto;margin:2px 0 0}
+  .ds-item-b{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1}
+  .ds-item-b b{font-size:12.5px;color:var(--text)}
+  .ds-item-m{font-size:11.5px;color:var(--muted)}
+  .ds-item-p{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:.75}
+  .ds-item-n{font-size:11.5px;color:var(--muted);opacity:.9}
+  .ds-del{width:auto;margin:0;padding:0 6px;font-size:15px;line-height:1.2;color:var(--muted);background:none;border:none;cursor:pointer}
+  .ds-del:hover{color:var(--err)}
+  .ds-hint{font-size:11.5px;color:var(--muted);margin-top:8px;line-height:1.5}
+  .ds-hint.on{color:var(--accent)}
+  .ds-reg{margin-top:10px;padding-top:10px;border-top:1px dashed var(--line)}
+  .mini{width:auto;padding:4px 10px;font-size:12px;border-radius:7px;border:1px solid var(--line);background:var(--panel);color:var(--text);cursor:pointer}
+  .mini:hover{border-color:var(--accent);color:var(--accent)}
+  /* 当前任务条（多论文隔离：显示本任务标题/类型/模型/状态/得分） */
+  .task-strip{
+    margin-top:12px;padding:9px 12px;background:var(--panel2);border:1px solid var(--hair);
+    border-radius:6px;font-size:12px;color:var(--muted);line-height:1.8;
+  }
+  .task-strip b{color:var(--text);font-weight:600}
+  .task-strip .tk{display:inline-block;margin-right:14px}
+  .task-strip .tk .lab{color:var(--muted);margin-right:4px}
   .act-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:16px;padding-top:14px;border-top:1px solid var(--border)}
   .act-row .run{margin-top:0}
   .act-note{color:var(--muted);font-size:11.5px;line-height:1.7;margin:12px 0 0}
@@ -247,6 +328,38 @@
   .live-out b{color:var(--text)}
   .live-now{margin-top:10px;font-size:12.5px;color:var(--text)}
   .live-now .cur{color:var(--accent);font-weight:600}
+  /* —— 折叠卡（通用）：卡片头 + 药丸折叠按钮 + 可折叠主体 —— */
+  .card.is-collapsed > .fold-body,.card.is-collapsed > .live-body{display:none}
+  .cd-head{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap}
+  .cd-head h3{margin:0}
+  .cd-sub{margin:7px 0 0;font-size:12.5px;color:var(--muted);line-height:1.7;max-width:76ch}
+  /* 折叠按钮：药丸外形 + 七边形箭头；展开时箭头朝上（点击收起），折叠时旋转朝下（点击展开） */
+  .fold-btn{display:inline-flex;align-items:center;gap:8px;padding:7px 15px;border:1px solid var(--hair-strong);
+    border-radius:999px;background:var(--panel2);color:var(--muted);font:inherit;font-size:12.5px;font-weight:500;
+    line-height:1;letter-spacing:.03em;cursor:pointer;white-space:nowrap;-webkit-tap-highlight-color:transparent;
+    box-shadow:0 1px 0 rgba(0,0,0,.02);
+    transition:color .16s,border-color .16s,background .16s,box-shadow .18s,transform .16s}
+  .fold-btn:hover{color:var(--accent);border-color:var(--accent);background:var(--accent-soft,#eef3fb);
+    box-shadow:0 3px 10px -4px rgba(0,0,0,.28)}
+  .fold-btn:active{transform:translateY(.5px)}
+  .fold-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .fold-btn .fc{width:12px;height:8px;flex:none;transition:transform .24s cubic-bezier(.4,0,.2,1)}
+  .card.is-collapsed .fold-btn .fc{transform:rotate(180deg)}
+  /* 折叠时分隔虚线，暗示下方还有内容被收起 */
+  .card.is-collapsed > .cd-head{margin-bottom:0}
+  .card.is-collapsed{border-style:solid}
+  /* 链路卡小徽标：折叠状态下仍能看到完成度 */
+  .cd-badge{display:inline-flex;align-items:center;gap:6px;margin-left:2px;font-size:11.5px;color:var(--muted);
+    background:var(--panel2);border:1px solid var(--border);border-radius:999px;padding:2px 10px;vertical-align:middle}
+  .cd-badge .d{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--muted)}
+  .cd-badge.ok .d{background:var(--ok)}
+  .cd-badge.run .d{background:var(--accent);animation:bi-pulse 1.2s ease-in-out infinite}
+  .cd-badge.warn .d{background:var(--warn)}
+  .cd-badge.err .d{background:var(--err)}
+  /* 实时运行监控：没有论文在跑时自动折叠；有任务/已中断时自动展开。用户手动开合后尊重用户选择 */
+  .live-head{cursor:pointer;user-select:none}
+  .live-head:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:6px}
+  .live-side{display:flex;flex-direction:column;align-items:flex-end;gap:8px}
   /* 论文创作页内嵌实时条 */
   .pf-live{margin-top:12px;border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:var(--panel2)}
   .pf-live .row1{display:flex;justify-content:space-between;gap:10px;font-size:12.5px;align-items:baseline;flex-wrap:wrap}
@@ -303,56 +416,111 @@
     padding:6px 12px;margin-right:10px;cursor:pointer;font-size:12.5px;font-weight:600;
   }
   input[type="file"]::file-selector-button:hover{filter:brightness(1.08)}
-  /* 顶栏已打开页面标签 */
-  .top-tabs{display:flex;gap:6px;overflow:auto;max-width:50%;margin-right:auto}
+  /* 顶栏已打开页面标签 —— 与侧栏 active 同构：accent-soft 底 + accent 字 + 发丝边，不用实心药丸 */
+  .top-tabs{display:flex;align-items:center;gap:6px;overflow:auto;max-width:54%;margin-right:auto;padding:1px 0;scrollbar-width:none}
+  .top-tabs::-webkit-scrollbar{display:none}
   .top-tab{
-    white-space:nowrap;background:var(--panel2);border:1px solid var(--border);color:var(--muted);
-    border-radius:16px;padding:4px 12px;font-size:12px;cursor:pointer;
+    display:inline-flex;align-items:center;gap:6px;white-space:nowrap;
+    background:transparent;border:1px solid var(--border);color:var(--muted);
+    border-radius:8px;padding:5px 8px 5px 12px;font-size:12.5px;line-height:1;cursor:pointer;
+    transition:background .15s,color .15s,border-color .15s;
   }
-  .top-tab:hover{color:var(--text)}
-  .top-tab.active{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
-  .tab-x{margin-left:6px;opacity:.55;cursor:pointer;font-size:10px}
-  .tab-x:hover{opacity:1;color:var(--err)}
-  /* 全站登录门禁 */
-  .gate{display:none;position:fixed;inset:0;z-index:100;align-items:center;justify-content:center;
-    background:radial-gradient(1200px 600px at 50% -10%, var(--accent-soft), var(--bg));}
-  body.logged-out .gate{display:flex}
+  .top-tab:hover{color:var(--text);background:var(--panel2)}
+  .top-tab.active{background:var(--accent-soft);border-color:var(--accent-soft);color:var(--accent);font-weight:600}
+  .tab-x{
+    display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;border-radius:4px;
+    opacity:.4;cursor:pointer;font-size:9.5px;line-height:1;transition:opacity .15s,background .15s,color .15s;
+  }
+  .top-tab:hover .tab-x{opacity:.75}
+  .tab-x:hover{opacity:1;color:var(--err);background:var(--hair)}
+  /* 全站登录门禁 —— 克制的分栏版式（去 AI 化：无 emoji、无光晕、无发光投影、不用主题色堆砌） */
+  .gate{display:none;position:fixed;inset:0;z-index:100;background:var(--panel)}
+  body.logged-out .gate{display:grid;grid-template-columns:1.12fr .88fr}
   body.logged-out .layout{display:none}
-  .gate .card{width:380px;max-width:92vw;text-align:center;box-shadow:0 20px 60px rgba(37,99,235,.18)}
-  .gate .logo{font-size:34px;margin-bottom:6px}
-  .gate .card h1{color:var(--accent)}
-  .gate .skins{justify-content:center;padding:0;margin-top:18px}
+  .gate .gate-brand{
+    background:var(--panel2);border-right:1px solid var(--hair);
+    display:flex;flex-direction:column;justify-content:space-between;padding:64px 60px;
+  }
+  .gate .gb-logo{width:52px;height:52px;color:var(--text);margin-bottom:26px}
+  .gate .gb-logo svg{width:100%;height:100%;display:block}
+  .gate .gb-mark{
+    font-family:var(--serif);font-size:clamp(42px,5.4vw,68px);line-height:1;
+    letter-spacing:.16em;font-weight:500;color:var(--text);
+  }
+  .gate .gb-rule{width:56px;height:1px;background:var(--hair-strong);margin:26px 0}
+  .gate .gb-en{font-size:11px;letter-spacing:.34em;color:var(--muted);text-transform:uppercase}
+  .gate .gb-foot{font-size:11px;letter-spacing:.14em;color:var(--muted)}
+  .gate .gate-form{display:flex;align-items:center;justify-content:center;padding:40px}
+  .gate .gf-inner{width:360px;max-width:100%}
+  .gate .gf-inner h1{
+    font-family:var(--serif);font-size:22px;font-weight:500;letter-spacing:.06em;
+    margin:0 0 6px;color:var(--text);
+  }
+  .gate .gf-sub{color:var(--muted);font-size:12.5px;margin:0 0 30px;letter-spacing:.02em}
+  .gate label{letter-spacing:.04em}
+  .gate input,.gate select{
+    background:transparent;border:0;border-bottom:1px solid var(--hair);
+    border-radius:0;padding:9px 2px;
+  }
+  .gate input:focus,.gate select:focus{
+    border-bottom-color:var(--hair-strong);box-shadow:none;outline:none;
+  }
+  .gate .gf-actions{display:flex;gap:12px;margin-top:26px}
+  .gate .gf-note{color:var(--muted);font-size:11.5px;line-height:1.9;margin-top:20px}
+  .gate .skins{justify-content:flex-start;padding:0;margin-top:26px;border-top:1px solid var(--hair);padding-top:14px}
+  @media(max-width:860px){
+    body.logged-out .gate{grid-template-columns:1fr}
+    .gate .gate-brand{display:none}
+    .gate .gate-form{padding:32px 20px}
+  }
 </style>
 </head>
 <body class="logged-out">
 <div id="gate" class="gate">
-  <div class="card">
-    <div class="logo">🛰️</div>
-    <h1 style="margin:0 0 4px">破晓</h1>
-    <p class="sub" style="margin:0 0 18px">科研工作台 · v__APP_VERSION__ · 登录后使用</p>
-    <div class="row"><div style="flex:1"><label>用户名</label><input id="g-name" placeholder="请输入用户名" autocomplete="username" maxlength="32"></div></div>
-    <div class="row hidden" id="g-role-row"><div style="flex:1"><label>注册身份</label>
-      <select id="g-role" style="width:100%">
-        <option value="member">学生（注册后立即使用）</option>
-        <option value="teacher">导师（需管理员审核后使用）</option>
-      </select></div></div>
-    <div class="row hidden" id="g-display-row"><div style="flex:1"><label>显示名（仅注册时填写，登录后在系统界面展示）</label><input id="g-display" placeholder="如：张三" maxlength="40"></div></div>
-    <div class="row"><div style="flex:1"><label>密码</label><input id="g-pwd" type="password" placeholder="请输入密码" autocomplete="current-password" maxlength="64"></div></div>
-    <div class="status" id="g-status"></div>
-    <div style="display:flex;gap:10px;margin-top:12px">
-      <button class="run" id="g-login">登录</button>
-      <button class="run ghost" id="g-reg">注册新账户</button>
+  <section class="gate-brand">
+    <div>
+      <div class="gb-logo" aria-hidden="true">
+        <svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="12.9" fill="none" stroke="currentColor" stroke-width="2.6"/><path d="M5.9 21.3h20.2" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/><path d="M10 21.3a6 6 0 0 1 12 0z" fill="currentColor"/></svg>
+      </div>
+      <div class="gb-mark">破晓</div>
+      <div class="gb-rule"></div>
+      <div class="gb-en">Dawn Research</div>
     </div>
-    <p style="color:var(--muted);font-size:12px;margin-top:14px">首次使用请以管理员账户登录；新成员可在此自助注册，或由管理员在「设置 → 账户管理」创建。</p>
-    <div class="skins" id="skins-gate"></div>
-  </div>
+    <div class="gb-foot">科研工作台 · v__APP_VERSION__</div>
+  </section>
+  <section class="gate-form">
+    <div class="gf-inner">
+      <h1>登录</h1>
+      <p class="gf-sub">使用已注册的账户继续</p>
+      <div class="row"><div style="flex:1"><label>用户名</label><input id="g-name" placeholder="请输入用户名" autocomplete="username" maxlength="32"></div></div>
+      <div class="row hidden" id="g-role-row"><div style="flex:1"><label>注册身份</label>
+        <select id="g-role" style="width:100%">
+          <option value="member">学生（注册后立即使用）</option>
+          <option value="teacher">导师（需管理员审核后使用）</option>
+        </select></div></div>
+      <div class="row hidden" id="g-display-row"><div style="flex:1"><label>显示名（仅注册时填写，登录后在系统界面展示）</label><input id="g-display" placeholder="如：张三" maxlength="40"></div></div>
+      <div class="row"><div style="flex:1"><label>密码</label><input id="g-pwd" type="password" placeholder="请输入密码" autocomplete="current-password" maxlength="64"></div></div>
+      <div class="status" id="g-status"></div>
+      <div class="gf-actions">
+        <button class="run" id="g-login">登录</button>
+        <button class="run ghost" id="g-reg">注册新账户</button>
+      </div>
+      <p class="gf-note">首次使用请以管理员账户登录；新成员可在此自助注册，或由管理员在「设置 → 账户管理」创建。</p>
+      <div class="skins" id="skins-gate"></div>
+    </div>
+  </section>
 </div>
 <div class="layout">
   <aside class="sidebar">
-    <div class="brand">破晓<small>科研工作台 · v__APP_VERSION__</small></div>
+    <div class="brand">
+      <span class="brand-row">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="12.9" fill="none" stroke="currentColor" stroke-width="2.6"/><path d="M5.9 21.3h20.2" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/><path d="M10 21.3a6 6 0 0 1 12 0z" fill="currentColor"/></svg>破晓
+      </span>
+      <small>科研工作台 · v__APP_VERSION__</small>
+    </div>
     <nav class="nav" id="nav">
-      <button data-tab="workbench" class="active">工作台</button>
-      <button data-tab="thesis">论文创作</button>
+      <button data-tab="workbench" class="nav-main active">工作台</button>
+      <button data-tab="thesis" class="nav-main">论文创作</button>
       <div class="nav-group">
         <button class="nav-head">文献与精读<span class="caret">▾</span></button>
         <div class="nav-sub">
@@ -486,6 +654,8 @@
       <div class="card out hidden" id="s-out"><div class="md" id="s-md"></div></div>
       <div class="card">
         <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+          <div style="flex:1;min-width:280px"><label style="margin-top:0">选择要查看的论文任务（默认当前任务；可切到任意历史论文）</label>
+            <select id="s-record-task"></select></div>
           <button class="run ghost" id="s-record" style="margin-top:0">查看全流程调研记录（方向 → 检索 → 精读 → 问询）</button>
           <span class="status" id="s-record-status"></span>
         </div>
@@ -784,8 +954,15 @@
     <!-- 实验复现 -->
     <section       data-pane="lab" class="hidden">
       <div class="card">
-        <h3 style="margin-top:0">论文实验总览 <span style="font-weight:400;color:var(--muted);font-size:12px">（「论文创作」自动跑的实验，与下方人工台账联动）</span></h3>
-        <p class="chat-hint">这里实时展示论文全流程里的实验设计、脚本、执行与真实结果；点「导入台账」可一键登记到下方实验台账，供协作与复现。</p>
+        <h3 style="margin-top:0">论文实验总览 <span style="font-weight:400;color:var(--muted);font-size:12px">（按论文查看「论文创作」自动跑的实验，与下方人工台账联动）</span></h3>
+        <p class="chat-hint">先选一篇论文，再查它当时**怎么做这个实验**——数据怎么造、模型怎么搭、对照了哪些基线、真实结果如何；点「导入台账」可一键登记到下方实验台账，供协作与复现。</p>
+        <div class="row">
+          <div><label>选择论文（只列已跑过实验的论文任务）</label>
+            <select id="lab-exp-task"><option value="">— 请选择论文 —</option></select></div>
+          <div style="flex:0 0 auto;min-width:0"><label>&nbsp;</label>
+            <button class="run ghost hidden" id="lab-import-exp" style="margin-top:0">导入台账</button></div>
+        </div>
+        <span class="status" id="lab-exp-status"></span>
         <div id="lab-pf-exp" style="margin-top:8px"></div>
       </div>
       <div class="grid">
@@ -1298,6 +1475,26 @@
       </div>
 
       <div class="card">
+        <span class="kicker">投稿决策</span>
+        <h3 style="margin:4px 0 0">AI 投稿选中率分析</h3>
+        <p class="sub">结合该论文的题目、摘要、核心主张与模拟盲审得分，评估投中目标期刊的**选中率区间**（录用概率）、期刊匹配度、当前短板与提升动作。期刊的影响因子/分区等信息会标注【需核实】，不会编造。</p>
+        <div class="row">
+          <div style="flex:2"><label>选择论文（来自上方「我的论文」台账）</label>
+            <select id="sr-paper"></select></div>
+          <div style="flex:1.4"><label>目标期刊 / 会议</label>
+            <input id="sr-journal" placeholder="如：IEEE T-ITS / Digital Communications and Networks" maxlength="120"></div>
+          <div style="flex:0 0 auto"><button class="run" id="sr-run" style="margin-top:0">开始分析</button></div>
+          <span class="status" id="sr-status"></span>
+        </div>
+        <p class="act-note">提示：目标期刊可先在「我的论文」条目里填好，这里会自动带出；分析结果会一并保存到该论文条目。</p>
+        <div class="out hidden" id="sr-out"><div class="md" id="sr-md"></div></div>
+      </div>
+      <div class="card hidden" id="sr-saved-card">
+        <h3 style="margin-top:0">历史投稿分析 <span style="font-weight:400;color:var(--muted);font-size:12px" id="sr-saved-meta"></span></h3>
+        <div class="md" id="sr-saved-md"></div>
+      </div>
+
+      <div class="card">
         <h3 style="margin-top:0">论文降重 <span style="font-weight:400;color:var(--muted);font-size:12px">（AI 改写，三种模式；结果可存入草稿库；术语/引用/数据原样保留，请人工复核后使用）</span></h3>
         <div class="row">
           <div style="flex:2"><label>选择论文</label>
@@ -1331,7 +1528,8 @@
               <span class="kicker">写作向导</span>
               <h3>论文引导 · 十步走</h3>
             </div>
-            <p class="chat-hint">首次写作可按步骤推进：点节点查看该步的目标与交付物，完成后打勾，进度自动保存。</p>
+            <p class="chat-hint">首次写作可按步骤推进：点节点查看该步的目标与交付物，完成后打勾，进度自动保存。<br>
+              向导按<b>论文任务</b>独立记录，并与右侧全流程联动：跑「开始全流程」时，①–⑧ 会自动打勾（⑨ 选刊与投稿、⑩ 审稿与修回是人工步骤，需你自己标记）。</p>
             <div class="g-flow" id="gd-flow" style="margin-top:12px"></div>
             <div class="bar"><i id="gd-bar"></i></div>
             <div class="gd-progress" id="gd-progress"></div>
@@ -1344,7 +1542,7 @@
                 <span class="status" id="gd-status"></span>
               </div>
             </div>
-            <button class="run ghost" id="gd-reset" style="margin-top:12px;width:100%">重置全部进度</button>
+            <button class="run ghost" id="gd-reset" style="margin-top:12px;width:100%">重置本篇向导进度</button>
           </div>
         </aside>
 
@@ -1363,11 +1561,23 @@
             <div class="strip" id="pl-strip"></div>
 
             <div class="form-grid">
-              <div class="fld wide"><label>论文题目（留空则由 AI 定方向并生成合格题目）</label>
-                <input id="pf-topic" placeholder="请输入你想研究的论文题目"></div>
+              <div class="fld"><label>输入类型</label>
+                <select id="pl-input-type">
+                  <option value="direction">研究方向（必走苏格拉底问询定题）</option>
+                  <option value="topic">完整题目（可直接开跑）</option>
+                </select></div>
+              <div class="fld"><label>本次任务（每篇论文独立存档，互不覆盖）</label>
+                <select id="pl-task"><option value="__new__">＋ 新建论文任务</option></select></div>
+              <div class="fld wide"><label id="pl-topic-label">研究方向（AI 据此定方向 → 调研 → 精读 → 苏格拉底问询 → 生成合格题目）</label>
+                <input id="pf-topic" placeholder="如：AI + 低空经济安全 / UAV 自组网入侵检测"></div>
               <div class="fld"><label>检索式（可选）</label>
                 <input id="pl-query" placeholder="留空则用题目或方向检索"></div>
+              <div class="fld"><label>本轮模型（选中即切换全局激活模型，并记录到本任务）</label>
+                <select id="pl-model"></select></div>
             </div>
+            <label class="check-line hidden" id="pl-ask-wrap">
+              <input type="checkbox" id="pl-ask-topic" checked> 直接给题目时，仍执行苏格拉底问询做合格性检验（推荐：题目合格性关卡）</label>
+            <div class="task-strip" id="pl-task-info"></div>
 
             <details class="adv">
               <summary>更多设置（方向描述、文献来源、篇数、人工审批）</summary>
@@ -1382,11 +1592,31 @@
                   <div><label>收录篇数</label><input id="pl-collect" type="number" value="30"></div>
                   <div><label>精读篇数</label><input id="pl-digest" type="number" value="3"></div>
                 </div>
-                <label class="check-line"><input type="checkbox" id="pl-need-review"> 题目合格后提交人工审批（默认不送审，自动继续）</label>
+                <label class="check-line"><input type="checkbox" id="pl-need-review"> 题目合格后自动提交人工审批（发起前会弹窗确认；默认不送审，可随时用「提交人工审批」补送）</label>
                 <label class="check-line"><input type="checkbox" id="pl-no-exp"> 本文不涉及实验（纯理论/综述/政策/法律类；勾选后跳过实验环节，由题目判定辅助）</label>
                 <div class="row" style="margin-top:8px">
                   <div><label>论文语言</label>
-                    <select id="pl-lang"><option value="zh">中文（学报/中文期刊）</option><option value="en">英文（国际会议如 Springer/IEEE）</option></select></div>
+                    <select id="pl-lang"><option value="zh">中文（学报/中文期刊）</option><option value="en">英文 · Springer LNCS（国际会议/论文集）</option><option value="en">英文 · IEEE Access（期刊投稿）</option></select><select id="pl-tpl"><option value="">按语言自动</option><option value="zh">中文期刊版式</option><option value="lncs">Springer LNCS</option><option value="ieee">IEEE Access</option><option value="elsevier">Elsevier 单栏投稿（Computers &amp; Security 等）</option></select></div>
+                </div>
+                <div class="ds-block" id="pl-ds-block">
+                  <div class="ds-head">
+                    <label style="margin:0">实验数据集（选用真实数据；不选则按题目生成仿真数据）</label>
+                    <button type="button" class="mini" id="pl-ds-add">注册本地数据集…</button>
+                  </div>
+                  <div class="ds-list" id="pl-ds-list"><span class="muted">加载中…</span></div>
+                  <div class="ds-hint" id="pl-ds-hint">勾选后将注入实验脚本，脚本直接读取真实文件。选真实数据集时不再回退仿真脚本。</div>
+                  <div class="ds-reg" id="pl-ds-reg" style="display:none">
+                    <div class="row">
+                      <div style="flex:2"><label>数据文件绝对路径</label><input id="pl-ds-path" placeholder="D:\\…\\dataset.csv"></div>
+                      <div><label>显示名（可空）</label><input id="pl-ds-name" placeholder="如 UAVIDS-2025"></div>
+                    </div>
+                    <div class="row">
+                      <div style="flex:3"><label>备注（可空）</label><input id="pl-ds-note" placeholder="来源 / 规模 / 说明"></div>
+                      <div style="align-self:flex-end"><button type="button" class="mini" id="pl-ds-save">探测并注册</button>
+                        <button type="button" class="mini ghost" id="pl-ds-cancel">取消</button></div>
+                    </div>
+                    <div class="ds-hint" id="pl-ds-regmsg"></div>
+                  </div>
                 </div>
               </div>
             </details>
@@ -1394,6 +1624,7 @@
             <div class="act-row">
               <button class="run" id="pl-run">开始全流程</button>
               <button class="run ghost" id="pl-resume-btn" style="margin-top:0">断点续跑</button>
+              <button class="run ghost" id="pl-review" style="margin-top:0">提交人工审批</button>
               <button class="run ghost" id="pl-reset" style="margin-top:0">重置</button>
             </div>
             <span class="status" id="pl-status"></span>
@@ -1408,12 +1639,25 @@
             <p class="act-note">全程 20–40 分钟，后台执行；本页与「工作台 → 实时运行监控」都会实时刷新，可随时离开。</p>
           </div>
 
+          <div class="card hidden" id="pf-save">
+            <h4 class="sec-title">保存成果</h4>
+            <div id="pf-save-body"></div>
+          </div>
+
           <div class="card">
             <h4 class="sec-title">运行进度</h4>
             <p class="sec-sub">选题链路与论文链路的逐环节状态；失败与受阻环节会标明原因与续跑方式。</p>
             <div id="pf-stages"></div>
             <div id="pf-report" class="md" style="margin-top:10px"></div>
-            <div class="out hidden" id="pl-out" style="margin-top:10px"><div class="md" id="pl-md"></div></div>
+            <div class="out hidden" id="pl-out" style="margin-top:10px"><div id="pl-review-out"></div><div class="md" id="pl-md"></div></div>
+            <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border)">
+              <div class="act-row">
+                <button class="run ghost" id="pf-gate" style="margin-top:0">质量门禁体检</button>
+                <span class="status" id="pf-gate-status"></span>
+              </div>
+              <p class="act-note">对当前论文的终稿／初稿做六项确定性检查：正文卫生、数字溯源、占位符、引用可溯源、图表可溯源、结果有效性。纯规则判定，不看模型脸色；只读，不改动任何产物。</p>
+              <div id="pf-gate-out" class="md" style="margin-top:8px"></div>
+            </div>
           </div>
 
           <div class="card">
@@ -1425,15 +1669,88 @@
       </div>
     </section>
     <section data-pane="workbench" class="hidden">
+      <!-- ① 工作总览（置顶） -->
+      <div class="card" id="wb-cards">
+        <div class="cd-head">
+          <div>
+            <h3>工作总览</h3>
+            <p class="cd-sub">待办、进行中流程、论文引导、全流程环节与盲审轮次，一屏看清当前进度。</p>
+          </div>
+          <button class="fold-btn" type="button" data-fold aria-expanded="true" title="收起 / 展开">
+            <span class="fold-txt">收起</span>
+            <svg class="fc" viewBox="0 0 12 8" fill="none" aria-hidden="true"><path d="M1 6.5L6 1.5L11 6.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+        </div>
+        <div class="fold-body"><div id="wb-cards-body" style="display:flex;gap:10px;flex-wrap:wrap;margin-top:10px"><p class="chat-hint">加载中…</p></div></div>
+      </div>
+      <!-- ② 常用功能（置顶） -->
+      <div class="card" id="wb-quick">
+        <div class="cd-head">
+          <div>
+            <h3>常用功能</h3>
+            <p class="cd-sub">高频入口一键直达。</p>
+          </div>
+          <button class="fold-btn" type="button" data-fold aria-expanded="true" title="收起 / 展开">
+            <span class="fold-txt">收起</span>
+            <svg class="fc" viewBox="0 0 12 8" fill="none" aria-hidden="true"><path d="M1 6.5L6 1.5L11 6.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+        </div>
+        <div class="fold-body">
+          <div class="bpm-acts" style="flex-wrap:wrap;margin-top:10px">
+            <button class="run" data-goto="thesis">论文创作</button>
+            <button class="run ghost" data-goto="search">文献检索</button>
+            <button class="run ghost" data-goto="reflib">文献库</button>
+            <button class="run ghost" data-goto="bpm">流程中心</button>
+            <button class="run ghost" data-goto="lab">实验台账</button>
+            <button class="run ghost" data-goto="chat">智能对话</button>
+          </div>
+        </div>
+      </div>
+      <!-- ③ 选题链路（置顶，默认折叠） -->
+      <div class="card is-collapsed" id="wb-chain-topic">
+        <div class="cd-head">
+          <div>
+            <h3>选题链路</h3>
+            <p class="cd-sub"><span id="wb-chain-topic-sub">选题 → 调研 → 问询定题</span></p>
+          </div>
+          <button class="fold-btn" type="button" data-fold aria-expanded="false" title="展开 / 收起">
+            <span class="fold-txt">展开</span>
+            <svg class="fc" viewBox="0 0 12 8" fill="none" aria-hidden="true"><path d="M1 6.5L6 1.5L11 6.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+        </div>
+        <div class="fold-body"><div id="wb-stages-topic" style="margin-top:12px"><p class="chat-hint">加载中…</p></div></div>
+      </div>
+      <!-- ④ 论文链路（置顶，默认折叠） -->
+      <div class="card is-collapsed" id="wb-chain-paper">
+        <div class="cd-head">
+          <div>
+            <h3>论文链路</h3>
+            <p class="cd-sub"><span id="wb-chain-paper-sub">实验 → 论文初稿 → 盲审 → 查重 → 终稿</span></p>
+          </div>
+          <button class="fold-btn" type="button" data-fold aria-expanded="false" title="展开 / 收起">
+            <span class="fold-txt">展开</span>
+            <svg class="fc" viewBox="0 0 12 8" fill="none" aria-hidden="true"><path d="M1 6.5L6 1.5L11 6.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+        </div>
+        <div class="fold-body"><div id="wb-stages-paper" style="margin-top:12px"><p class="chat-hint">加载中…</p></div></div>
+      </div>
+      <!-- ⑤ 实时运行监控（没有论文在跑时自动折叠） -->
       <div class="card" id="wb-live">
-        <div class="live-head">
+        <div class="live-head" id="live-head" title="点击标题栏或右侧按钮折叠 / 展开实时监控">
           <div>
             <span class="kicker">实时运行监控</span>
             <h3 id="live-title" style="margin:4px 0 0">当前没有正在执行的任务</h3>
             <div class="live-now" id="live-now"></div>
           </div>
-          <div class="live-meta" id="live-meta"><span class="live-dot off"></span>空闲</div>
+          <div class="live-side">
+            <div class="live-meta" id="live-meta"><span class="live-dot off"></span>空闲</div>
+            <button class="fold-btn" type="button" id="live-fold" aria-expanded="true" title="收起 / 展开实时监控">
+              <span class="fold-txt">收起</span>
+              <svg class="fc" viewBox="0 0 12 8" fill="none" aria-hidden="true"><path d="M1 6.5L6 1.5L11 6.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+          </div>
         </div>
+        <div class="live-body" id="live-body">
         <div class="bar"><i id="live-bar"></i></div>
         <div class="live-grid">
           <div class="live-col">
@@ -1446,20 +1763,26 @@
           </div>
         </div>
         <div class="live-out" id="live-out"></div>
-      </div>
-      <div class="card" id="wb-cards"><h3 style="margin-top:0">工作总览</h3><p class="chat-hint">加载中…</p></div>
-      <div class="card" id="wb-quick">
-        <h3 style="margin-top:0">常用功能</h3>
-        <div class="bpm-acts" style="flex-wrap:wrap">
-          <button class="run" data-goto="thesis">论文创作</button>
-          <button class="run ghost" data-goto="search">文献检索</button>
-          <button class="run ghost" data-goto="reflib">文献库</button>
-          <button class="run ghost" data-goto="bpm">流程中心</button>
-          <button class="run ghost" data-goto="lab">实验台账</button>
-          <button class="run ghost" data-goto="chat">智能对话</button>
         </div>
       </div>
-      <div class="card" id="wb-stages"><h3 style="margin-top:0">流程环节明细</h3><p class="chat-hint">加载中…</p></div>
+      <div class="card" id="wb-tasks">
+        <div class="page-head">
+          <div>
+            <span class="kicker">论文任务历史</span>
+            <h3 style="margin:4px 0 0">每篇论文独立存档，互不覆盖</h3>
+            <p class="lead">每次「开始全流程」都会新建一个论文任务；历史任务全部保留，可点击切换。切回某个任务后，工作台、文献检索/精读记录、「我的论文」都会自动显示该论文的数据。</p>
+          </div>
+          <button class="run ghost" data-goto="thesis" style="margin-top:0">新建 / 继续论文</button>
+        </div>
+        <div class="out" id="wb-task-list" style="margin-top:10px"></div>
+        <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin-top:12px;padding-top:12px;border-top:1px dashed var(--border)">
+          <div style="flex:1;min-width:280px"><label style="margin-top:0">查看某篇论文的调研 / 精读 / 问询记录</label>
+            <select id="wb-record-task"></select></div>
+          <button class="run ghost" id="wb-record" style="margin-top:0">查看全流程记录</button>
+          <span class="status" id="wb-record-status"></span>
+        </div>
+        <div class="out hidden" id="wb-record-out" style="margin-top:10px"><div class="md" id="wb-record-md"></div></div>
+      </div>
     </section>
     <!-- 论文十步走 + 论文全流程 已合并到上方 thesis pane -->
 
@@ -1484,6 +1807,8 @@
           <div class="md" id="dg-md"></div>
         </div>
         <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px;padding-top:12px;border-top:1px dashed var(--border)">
+          <div style="flex:1;min-width:280px"><label style="margin-top:0">选择要查看的论文任务（默认当前任务；可切到任意历史论文）</label>
+            <select id="dg-record-task"></select></div>
           <button class="run ghost" id="dg-record" style="margin-top:0">查看全流程精读记录</button>
           <span class="status" id="dg-record-status"></span>
         </div>

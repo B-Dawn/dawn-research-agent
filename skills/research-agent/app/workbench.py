@@ -642,10 +642,30 @@ def mem_context(by, limit=8):
 # ================================================================ 5. 我的论文（个人台账）
 MP_STATUS = {"planning": "规划中", "writing": "撰写中", "submitted": "已投稿",
              "review": "评审中", "revision": "修回中", "accepted": "已录用", "rejected": "已拒"}
-MP_FIELDS = ("title", "ptype", "target_journal", "deadline", "notes", "status")
+MP_FIELDS = ("title", "ptype", "target_journal", "deadline", "notes", "status",
+             "task_id", "model_name", "finished", "journal_analysis", "journal_analysis_ts")
+# 数值字段单独处理（score 是浮点，不能按字符串截断）
+MP_NUM_FIELDS = ("score",)
 
 
-MP_CAPS = {"title": 200, "ptype": 20, "target_journal": 120, "deadline": 20, "notes": 4000, "status": 20}
+MP_CAPS = {"title": 200, "ptype": 20, "target_journal": 120, "deadline": 20, "notes": 4000,
+           "status": 20, "task_id": 40, "model_name": 80, "finished": 20,
+           "journal_analysis": 12000, "journal_analysis_ts": 20}
+
+
+def _mp_row(data, owner=""):
+    """从入参构造一条台账记录（字符串字段截断，数值字段保留数值）。"""
+    p = {k: str(data.get(k) or "").strip()[:MP_CAPS.get(k, 200)] for k in MP_FIELDS}
+    for k in MP_NUM_FIELDS:
+        v = data.get(k)
+        try:
+            p[k] = float(v) if v not in (None, "") else None
+        except Exception:
+            p[k] = None
+    p["status"] = p["status"] if p["status"] in MP_STATUS else "writing"
+    p["ptype"] = p["ptype"] or "期刊论文"
+    p["owner"] = owner or ""
+    return p
 
 
 def mp_add(owner, data):
@@ -653,11 +673,8 @@ def mp_add(owner, data):
     if not title:
         return {"ok": False, "error": "论文标题不能为空"}
     def fn(obj):
-        p = {k: (data.get(k) or "").strip()[:MP_CAPS.get(k, 200)] for k in MP_FIELDS}
-        p["status"] = p["status"] if p["status"] in MP_STATUS else "writing"
-        p["ptype"] = p["ptype"] or "期刊论文"
+        p = _mp_row(data, owner)
         p["id"] = _uid("p", obj.get("papers", []))
-        p["owner"] = owner or ""
         p["ts"] = _now()
         obj.setdefault("papers", []).append(p)
         return obj
@@ -678,8 +695,15 @@ def mp_update(mid, owner, patch):
                 for k in MP_FIELDS:
                     if patch.get(k) is not None:
                         v = str(patch[k]).strip()[:MP_CAPS.get(k, 200)]
-                        if v or k in ("deadline", "notes", "target_journal"):
+                        if v or k in ("deadline", "notes", "target_journal",
+                                      "journal_analysis", "task_id", "model_name", "finished"):
                             p[k] = v
+                for k in MP_NUM_FIELDS:
+                    if patch.get(k) is not None:
+                        try:
+                            p[k] = float(patch[k]) if patch[k] != "" else None
+                        except Exception:
+                            pass
                 if p.get("status") not in MP_STATUS:
                     p["status"] = "writing"
                 p["updated"] = _now()
@@ -816,19 +840,67 @@ def partners(user):
 
 
 # ================================================================ 7. 论文引导进度
-def guide_load(by):
-    """返回某用户的步骤完成表 {"s1": ts, ...}。"""
-    g = _load("guide").get("users", {})
-    return g.get(by or "", {})
+def _guide_norm(obj, by):
+    """取出（必要时迁移）某用户的引导进度容器 {"current": tid, "tasks": {tid: steps}}。
+
+    兼容历史扁平结构 {step: ts}：迁移到 `t_legacy`（与 pipeline/paperflow 的迁移 id 一致），
+    保证老用户的十步走进度不丢。
+    """
+    users = obj.setdefault("users", {})
+    g = users.get(by or "")
+    if not isinstance(g, dict) or "tasks" not in g:
+        legacy = dict(g) if isinstance(g, dict) else {}
+        g = {"current": "t_legacy", "tasks": {"t_legacy": legacy}}
+        users[by or ""] = g
+    return g
 
 
-def guide_save(by, steps):
+def guide_load(by, tid=None):
+    """返回某用户**某论文任务**的步骤完成表 {"s1": ts, ...}；tid 为空则取当前任务。"""
+    g = _load("guide").get("users", {}).get(by or "", {})
+    if not isinstance(g, dict):
+        return {}
+    if "tasks" not in g:            # 旧扁平结构：还没迁移过，直接当 t_legacy 读
+        return dict(g)
+    tid = (tid or "").strip() or (g.get("current") or "")
+    return dict((g.get("tasks") or {}).get(tid) or {})
+
+
+def guide_save(by, steps, tid=None):
     clean = {str(k)[:8]: str(v)[:20] for k, v in (steps or {}).items() if k and v}
+
     def fn(obj):
-        obj.setdefault("users", {})[by or ""] = clean
+        g = _guide_norm(obj, by)
+        tid2 = (tid or "").strip() or (g.get("current") or "t_legacy")
+        g.setdefault("tasks", {})[tid2] = clean
+        g["current"] = tid2
         return obj
+
     _mutate("guide", fn)
     return {"steps": clean}
+
+
+def guide_mark(by, mapping, stages, tid=None):
+    """把环节状态回写到「写作向导」十步走（pipeline 与 paperflow 共用同一套规则，避免漂移）。
+
+    mapping: {引导步骤 id: [环节 id, ...]}；stages: {环节 id: {"status": ...}}
+    判定：该步骤对应的环节**都不处于 fail/blocked/warn**，且**至少有一个 ok/skip** → 标记完成。
+      · skip 视为「按用户设置有意跳过」，不让向导卡住（例：直给题目时 ①④ 会被跳过）；
+      · warn 视为未达标，不标记（例：出图失败时不该说这一步已过）。
+    """
+    done = guide_load(by, tid) or {}
+    changed = False
+    for step, ids in (mapping or {}).items():
+        sts = [(stages.get(sid) or {}).get("status") for sid in ids]
+        if any(x in ("fail", "blocked", "warn") for x in sts):
+            continue
+        if any(x in ("ok", "skip") for x in sts):
+            if not done.get(step):
+                done[step] = _now()
+                changed = True
+    if changed:
+        guide_save(by, done, tid)
+    return done
 
 
 # ================================================================ 9. 技能注册表（源自"论文辅助全流程"方法论）

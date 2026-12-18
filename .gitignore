@@ -12,3 +12,12 @@ profile/
 # 运行时生成（docx 兜底脚本与中间文件）
 _docx_build.py
 _docx_src.md
+
+# 本地备份与临时输出（不入库）
+*.bak_*
+skills/research-agent/app/c.txt
+skills/research-agent/app/compile_out.txt
+skills/research-agent/j.txt
+skills/research-agent/s2.txt
+skills/research-agent/三角度盲审.html
+skills/research-agent/三角度盲审.md
