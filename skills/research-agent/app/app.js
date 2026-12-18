@@ -4094,10 +4094,12 @@ function renderWbTasks(d) {
       + '<td>' + esc(t.target_journal || "—") + '</td>'
       + '<td>' + (t.journal_analysis ? '<span class="tag">已生成</span>' : (t.journal_analysis_ts ? "—" : "—")) + '</td>'
       + '<td>' + (t.current ? "" : '<button class="btn-mini" data-ac="tk-switch" data-id="' + esc(t.id) + '">切换到该论文</button>')
+      + ' <button class="btn-mini" data-ac="tk-reset" data-id="' + esc(t.id) + '">重置进度</button>'
       + ' <button class="btn-mini danger" data-ac="tk-del" data-id="' + esc(t.id) + '">删除</button></td></tr>').join("")
     + '</table>'
     + '<p class="chat-hint">切换任务后，本页的流程环节、文献检索/精读记录、「我的论文」都会显示该论文的数据。'
-    + '删除任务只移除该论文的流程状态，不影响「我的论文」里已入库的 Word。</p>';
+    + '删除任务只移除该论文的流程状态，不影响「我的论文」里已入库的 Word。'
+    + '重置进度：把该论文的流程状态清回「未开始」，保留已收录的文献与缓存，可重新跑全流程。</p>';
 }
 if ($("wb-task-list")) $("wb-task-list").addEventListener("click", async (ev) => {
   const b = ev.target.closest("button.btn-mini");
@@ -4109,6 +4111,16 @@ if ($("wb-task-list")) $("wb-task-list").addEventListener("click", async (ev) =>
       await bootWorkbench(true);
       flash("已切换到该论文任务");
     });
+    return;
+  }
+  if (b.dataset.ac === "tk-reset") {
+    const t = tkFind(id) || {};
+    if (!confirm("确认重置论文任务「" + (t.title || id).slice(0, 40) + "」的进度？\n\n"
+      + "流程状态清回「未开始」，可重新跑全流程；已收录的文献、缓存与「我的论文」里的 Word 不受影响。")) return;
+    await resetTaskRun(id, { silent: true });
+    _TK_LIST = null; _wbLoaded = false;
+    await bootWorkbench(true);
+    flash("已重置该论文任务的进度");
     return;
   }
   if (b.dataset.ac === "tk-del") {
