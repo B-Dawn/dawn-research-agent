@@ -77,8 +77,13 @@ function setStatus(id, msg, kind) {
 async function post(api, payload) {
   const headers = { "Content-Type": "application/json" };
   const tok = localStorage.getItem("ra_token");
-  if (tok) headers["Authorization"] = "Bearer " + tok;
-  const resp = await fetch("/api/" + api, {
+  let url = "/api/" + api;
+  if (tok) {
+    headers["Authorization"] = "Bearer " + tok;
+    // 云沙箱等反向代理可能剥离 Authorization 头，token 同时走 query 兜底
+    url += (url.includes("?") ? "&" : "?") + "token=" + encodeURIComponent(tok);
+  }
+  const resp = await fetch(url, {
     method: "POST",
     headers,
     body: JSON.stringify(payload || {}),

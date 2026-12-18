@@ -2916,8 +2916,14 @@ class Handler(BaseHTTPRequestHandler):
             _json_response(self, {"ok": False, "error": "未知接口: %s" % name}, 404)
             return
         params = _read_json_body(self)
-        # 解析身份：Authorization: Bearer <token>
+        # 解析身份：Authorization: Bearer <token>；云沙箱等反向代理可能剥离
+        # Authorization 头，故兼容 URL query 的 token 与 body 的 token（先头后兜底）
         token = (self.headers.get("Authorization") or "").replace("Bearer", "").strip()
+        if not token and "?" in self.path:
+            q = urllib.parse.parse_qs(self.path.split("?", 1)[1])
+            token = (q.get("token") or [""])[0]
+        if not token:
+            token = (params.get("token") or "").strip() if isinstance(params, dict) else ""
         params["_user"] = auth.user_by_token(token)
         params["_token"] = token
         # 权限门禁：除认证接口(auth)外，全部要求登录；模型配置仅限管理员
