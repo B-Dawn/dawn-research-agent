@@ -60,7 +60,7 @@ ADMIN_ONLY_APIS = ("model_set", "model_profiles")
 
 STATIC_DIR = HERE
 INDEX_FILE = os.path.join(STATIC_DIR, "index.html")
-APP_VERSION = "1.15.9"  # 版本号唯一来源：改这里，页面（标题/登录页/侧栏）自动同步
+APP_VERSION = "1.16.0"  # 版本号唯一来源：改这里，页面（标题/登录页/侧栏）自动同步
 APPJS_FILE = os.path.join(STATIC_DIR, "app.js")
 
 
@@ -324,13 +324,7 @@ def api_auth(params):
         auth.logout(params.get("token"))
         return {"ok": True}
     if action == "me":
-        _t = (params.get("_token") or "")[:8]
-        _ss = auth._sessions().get("sessions", [])[-8:]
         return {"ok": True, "user": user, "version": APP_VERSION, "pid": os.getpid(),
-                "dbg_token8": _t,
-                "dbg_sessions": [{"t8": (x.get("token") or "")[:8], "u": x.get("user"),
-                                  "exp": round(x.get("expire") or 0)} for x in _ss],
-                "dbg_users": [u.get("name") for u in auth._users().get("users", [])],
                 "stats": auth.stats(),
                 "admin_default": "%s / %s" % auth.DEFAULT_ADMIN}
     if action == "self_update":
