@@ -60,7 +60,7 @@ ADMIN_ONLY_APIS = ("model_set", "model_profiles")
 
 STATIC_DIR = HERE
 INDEX_FILE = os.path.join(STATIC_DIR, "index.html")
-APP_VERSION = "1.15.5"  # 版本号唯一来源：改这里，页面（标题/登录页/侧栏）自动同步
+APP_VERSION = "1.15.6"  # 版本号唯一来源：改这里，页面（标题/登录页/侧栏）自动同步
 APPJS_FILE = os.path.join(STATIC_DIR, "app.js")
 
 
@@ -3029,6 +3029,18 @@ def main():
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     url = "http://%s:%d/" % (args.host, args.port)
     print("破晓（科研智能体）Web 已启动：%s" % url)
+    # 双端口兜底：云沙箱网关的转发端口可能与注入的 PORT 不一致（观察到 3000/8787
+    # 两种）。主端口之外再尝试绑 8787，绑不上（旧进程占用）就忽略，保证网关无论
+    # 打哪个端口都由当前代码服务。
+    _extra = None
+    if args.port != 8787:
+        try:
+            _extra = ThreadingHTTPServer((args.host, 8787), Handler)
+            print("破晓（科研智能体）Web 已启动（兜底端口）：http://%s:8787/" % args.host)
+        except Exception as e:
+            print("（提示）8787 兜底端口未启用：%s" % e)
+    if _extra is not None:
+        _threading.Thread(target=_extra.serve_forever, name="extra-port", daemon=True).start()
     print("按 Ctrl+C 停止。")
     if not args.no_browser:
         try:
