@@ -60,7 +60,7 @@ ADMIN_ONLY_APIS = ("model_set", "model_profiles")
 
 STATIC_DIR = HERE
 INDEX_FILE = os.path.join(STATIC_DIR, "index.html")
-APP_VERSION = "1.15.6"  # 版本号唯一来源：改这里，页面（标题/登录页/侧栏）自动同步
+APP_VERSION = "1.15.7"  # 版本号唯一来源：改这里，页面（标题/登录页/侧栏）自动同步
 APPJS_FILE = os.path.join(STATIC_DIR, "app.js")
 
 
@@ -324,7 +324,8 @@ def api_auth(params):
         auth.logout(params.get("token"))
         return {"ok": True}
     if action == "me":
-        return {"ok": True, "user": user, "stats": auth.stats(),
+        return {"ok": True, "user": user, "version": APP_VERSION, "pid": os.getpid(),
+                "stats": auth.stats(),
                 "admin_default": "%s / %s" % auth.DEFAULT_ADMIN}
     if action == "self_update":
         if not user:
@@ -2947,7 +2948,32 @@ class Handler(BaseHTTPRequestHandler):
         _json_response(self, result)
 
 
+def _kill_stale_instances():
+    """云沙箱部署保险：杀掉所有残留的旧 web_app.py 进程，避免新进程 bind
+    失败后部署器探测到旧进程而误报成功。本地 Windows 无 ps，静默跳过。"""
+    try:
+        import subprocess as _sp
+        me, parent = os.getpid(), os.getppid()
+        out = _sp.run(["ps", "-eo", "pid,args"], capture_output=True, text=True).stdout
+        for line in out.splitlines():
+            if "web_app.py" not in line or "python" not in line:
+                continue
+            try:
+                pid = int(line.strip().split(None, 1)[0])
+            except (ValueError, IndexError):
+                continue
+            if pid not in (me, parent):
+                try:
+                    os.kill(pid, 9)
+                    print("已清理残留实例：PID %d" % pid)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+
 def main():
+    _kill_stale_instances()
     ap = argparse.ArgumentParser(description="科研智能体 Web 服务")
     ap.add_argument("--port", type=int,
                     default=int(os.environ.get("PORT", "8787") or 8787),
