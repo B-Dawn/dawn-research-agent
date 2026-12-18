@@ -42,7 +42,9 @@ META_FIELDS = ("title", "title_en", "input_type", "direction", "model_id", "mode
                #   downloaded_at 用户下载成果的时间（一旦有值就转 keep）
                #   expires_at    到期时间（仅 30d 时有意义）
                #   cleared_at    产物被清除的时间（墓碑，记录本身保留）
-               "retention", "downloaded_at", "expires_at", "cleared_at", "clear_note")
+               "retention", "downloaded_at", "expires_at", "cleared_at", "clear_note",
+               # —— 教师共享（mentor.py）：被共享的学生名单（仅教师 owner 维护）——
+               "shared_with")
 
 RETENTION_DAYS = 30          # 未下载的论文产物保留天数（用户口径）
 RET_30D = "30d"

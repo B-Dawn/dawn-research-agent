@@ -828,17 +828,45 @@ $("cb-refresh").addEventListener("click", () => { loadDir(); loadInvites(); });
 async function loadDir() {
   const r = await post("auth", { action: "directory" });
   if (!r.ok) return;
+  await loadMentorStatus();
   _dirCache = (r.users || []).filter(u => u.name !== (ME && ME.name));
+  const ms = _mentorStatus;
   const box = $("cb-dir");
   const isAdmin = ME && ME.role === "admin";
   const ROLE_ZH = { admin: "管理员", teacher: "导师", member: "学生" };
-  if (!_dirCache.length) { box.innerHTML = '<p class="chat-hint">' + (isAdmin ? "系统里还没有其他用户。" : "系统里还没有其他注册用户。把对方拉进来（注册账户）即可发邀请。") + '</p>'; return; }
-  box.innerHTML = '<table class="tbl"><tr><th>用户名</th><th>显示名</th><th>角色</th><th>状态</th><th></th></tr>' +
+  let mentorBlock = "";
+  if (ms && ME && ME.role === "teacher") {
+    const pr = ms.pending_requests || [];
+    mentorBlock += '<p class="chat-hint">我的学生：' + ((ms.students || []).map(s => {
+      const du = _dirCache.find(x => x.name === s);
+      return esc((du && du.display) || s);
+    }).join("、") || "（暂无）") + '</p>';
+    if (pr.length) mentorBlock += '<table class="tbl"><tr><th>待处理指导申请</th><th>申请时间</th><th></th></tr>' +
+      pr.map(x => '<tr><td>' + esc(x.display || x.student) + '</td><td>' + esc(x.created || "") + '</td>' +
+        '<td><button class="btn-mini" data-mentor="approve" data-name="' + esc(x.student) + '">接受</button>' +
+        ' <button class="btn-mini danger" data-mentor="reject" data-name="' + esc(x.student) + '">拒绝</button></td></tr>').join("") + '</table>';
+  }
+  if (ms && ME && ME.role === "member") {
+    mentorBlock += ms.teacher
+      ? '<p class="chat-hint">我的指导教师：<b>' + esc(ms.teacher_display || ms.teacher) + '</b>（教师共享的论文会出现在论文任务列表）</p>'
+      : '<p class="chat-hint" style="color:var(--warn)">尚未绑定指导教师：绑定后才能创建论文任务。可在下方目录中向教师申请。</p>';
+  }
+  if (!_dirCache.length) { box.innerHTML = mentorBlock + '<p class="chat-hint">' + (isAdmin ? "系统里还没有其他用户。" : "系统里还没有其他注册用户。把对方拉进来（注册账户）即可发邀请。") + '</p>'; return; }
+  box.innerHTML = mentorBlock + '<table class="tbl"><tr><th>用户名</th><th>显示名</th><th>角色</th><th>状态</th><th></th></tr>' +
     _dirCache.map(u => {
       const isSelf = ME && u.name === ME.name;
       const isTeacher = u.role === "teacher";
       const pending = isTeacher && u.active === false;
       let ops = '<button class="btn-mini" data-ac="invite" data-name="' + esc(u.name) + '">邀请合作</button>';
+      if (ME && ME.role === "member" && isTeacher && !isSelf && ms) {
+        const hasReq = (ms.my_requests || []).some(x => x.teacher === u.name);
+        if (ms.teacher === u.name) ops += ' <span class="tag">我的指导教师</span>';
+        else if (hasReq) ops += ' <span class="tag">申请待处理</span>';
+        else ops += ' <button class="btn-mini" data-mentor="request" data-name="' + esc(u.name) + '">申请指导</button>';
+      }
+      if (ME && ME.role === "teacher" && u.role === "member" && ms && (ms.students || []).includes(u.name)) {
+        ops += ' <span class="tag">我的学生</span> <button class="btn-mini danger" data-mentor="unbind" data-name="' + esc(u.name) + '">解除指导</button>';
+      }
       if (isAdmin && !isSelf) {
         const nextRole = isTeacher ? "member" : "teacher";
         ops += ' <button class="btn-mini" data-cb="role" data-name="' + esc(u.name) + '" data-role="' + nextRole + '">' +
@@ -852,6 +880,29 @@ async function loadDir() {
     '</table>' + (isAdmin ? '<p class="chat-hint">你是管理员：可直接为用户切换导师/学生角色、审核导师注册。</p>' : "");
 }
 $("cb-dir").addEventListener("click", async (ev) => {
+  const mb = ev.target.closest("button[data-mentor]");
+  if (mb) {
+    const name = mb.dataset.name, act = mb.dataset.mentor;
+    if (act === "request") {
+      if (!confirm("向「" + name + "」申请指导？教师确认后你即可创建论文任务。")) return;
+      const r = await post("mentor", { action: "request", teacher: name });
+      setStatus("cb-status", r.ok ? (r.message || "申请已提交") : (r.error || "提交失败"), r.ok ? "ok" : "err");
+    } else if (act === "approve") {
+      const r = await post("mentor", { action: "approve", student: name });
+      setStatus("cb-status", r.ok ? (r.message || "已接受") : (r.error || "操作失败"), r.ok ? "ok" : "err");
+    } else if (act === "reject") {
+      if (!confirm("拒绝「" + name + "」的指导申请？")) return;
+      const r = await post("mentor", { action: "reject", student: name });
+      setStatus("cb-status", r.ok ? (r.message || "已拒绝") : (r.error || "操作失败"), r.ok ? "ok" : "err");
+    } else if (act === "unbind") {
+      if (!confirm("解除与「" + name + "」的指导关系？对方将不能再创建新的论文任务。")) return;
+      const r = await post("mentor", { action: "unbind", student: name });
+      setStatus("cb-status", r.ok ? (r.message || "已解除") : (r.error || "操作失败"), r.ok ? "ok" : "err");
+    }
+    if (typeof loadInvites === "function") loadInvites();
+    loadDir();
+    return;
+  }
   const rb = ev.target.closest("button[data-cb]");
   if (rb) {
     const name = rb.dataset.name;
@@ -4068,6 +4119,12 @@ async function pfGate() {
 // 工作台（总览）
 // ================================================================
 let _wbLoaded = false;
+let _mentorStatus = null;
+async function loadMentorStatus() {
+  try { const r = await post("mentor", { action: "status" }); _mentorStatus = (r && r.ok) ? r : null; }
+  catch (e) { _mentorStatus = null; }
+  return _mentorStatus;
+}
 // 工作台「论文任务历史」：列出每篇论文（题目/类型/创建/跑完/状态/得分/目标期刊），可点击切换
 function renderWbTasks(d) {
   const box = $("wb-task-list");
@@ -4078,10 +4135,16 @@ function renderWbTasks(d) {
     return;
   }
   const STC = { done: "var(--ok)", active: "var(--accent)", aborted: "var(--warn)" };
-  box.innerHTML = '<table class="tbl"><tr><th>题目 / 方向</th><th>输入类型</th><th>模型</th><th>创建</th>'
+  const isStudent = ME && ME.role === "member";
+  const mentorHint = (isStudent && _mentorStatus && !_mentorStatus.teacher)
+    ? '<p class="chat-hint" style="color:var(--warn)">学生账户需先绑定指导教师才能创建论文：请在下方「用户目录」向教师申请指导，教师确认后即可开题。</p>'
+    : "";
+  box.innerHTML = mentorHint
+    + '<table class="tbl"><tr><th>题目 / 方向</th><th>输入类型</th><th>模型</th><th>创建</th>'
     + '<th>跑完时间</th><th>状态</th><th>盲审得分</th><th>目标期刊</th><th>投稿分析</th><th></th></tr>'
     + rows.map(t =>
       '<tr><td>' + (t.current ? '<span class="chip" style="margin-right:6px">当前</span>' : "")
+      + (t.shared ? '<span class="chip" style="margin-right:6px" title="教师共享">共享·' + esc(t.owner_display || "") + '</span>' : "")
       + esc((t.title || "（未命名论文）").slice(0, 66))
       + (t.direction && t.input_type === "direction" ? '<div style="font-size:11px;color:var(--muted);margin-top:2px">方向：' + esc(t.direction.slice(0, 40)) + '</div>' : "")
       + '</td>'
@@ -4094,6 +4157,7 @@ function renderWbTasks(d) {
       + '<td>' + esc(t.target_journal || "—") + '</td>'
       + '<td>' + (t.journal_analysis ? '<span class="tag">已生成</span>' : (t.journal_analysis_ts ? "—" : "—")) + '</td>'
       + '<td>' + (t.current ? "" : '<button class="btn-mini" data-ac="tk-switch" data-id="' + esc(t.id) + '">切换到该论文</button>')
+      + (ME && ME.role === "teacher" ? ' <button class="btn-mini" data-ac="tk-share" data-id="' + esc(t.id) + '">' + (t.shared_to_students && t.shared_to_students.length ? "取消共享" : "共享给学生") + '</button>' : "")
       + ' <button class="btn-mini" data-ac="tk-reset" data-id="' + esc(t.id) + '">重置进度</button>'
       + ' <button class="btn-mini danger" data-ac="tk-del" data-id="' + esc(t.id) + '">删除</button></td></tr>').join("")
     + '</table>'
@@ -4111,6 +4175,15 @@ if ($("wb-task-list")) $("wb-task-list").addEventListener("click", async (ev) =>
       await bootWorkbench(true);
       flash("已切换到该论文任务");
     });
+    return;
+  }
+  if (b.dataset.ac === "tk-share") {
+    const t = tkFind(id) || {};
+    const r = await post("task", { action: "share", id });
+    if (!r || !r.ok) { flash((r && r.error) || "共享操作失败"); return; }
+    _TK_LIST = null; _wbLoaded = false;
+    await bootWorkbench(true);
+    flash(r.message || (r.shared ? "已共享给绑定学生" : "已取消共享"));
     return;
   }
   if (b.dataset.ac === "tk-reset") {
@@ -4143,6 +4216,7 @@ if ($("wb-record-task")) $("wb-record-task").addEventListener("change", () =>
 async function bootWorkbench(force) {
   startLive();
   if (_wbLoaded && !force) return;
+  await loadMentorStatus();
   const box = $("wb-cards-body"), stT = $("wb-stages-topic"), stP = $("wb-stages-paper");
   const r = await post("workbench", { action: "overview" });
   if (!r || !r.ok) {

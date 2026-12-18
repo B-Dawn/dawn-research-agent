@@ -42,6 +42,7 @@ import ra_profile  # noqa: E402
 import team_store as store  # noqa: E402
 import model_bridge as model  # noqa: E402
 import auth  # noqa: E402
+import mentor  # noqa: E402  师生指导关系：学生绑定教师后才能开题，教师可共享论文给学生
 import workbench as wb  # noqa: E402
 import bpm  # noqa: E402  流程引擎（JeecgBoot/Flowable 风格 BPM）
 import pipeline  # noqa: E402  全流程编排（①定方向→②调研→③创新点/可行性→④苏格拉底定题→⑤人工审核）
@@ -1258,6 +1259,52 @@ def api_bpm(params):
     return {"ok": False, "error": "未知操作 %s" % action}
 
 
+def _user_display(name):
+    return (auth.find(name or "") or {}).get("display", "") or (name or "")
+
+
+def api_mentor(params):
+    """师生指导关系 —— 学生须绑定教师后才能创建论文任务；教师可共享论文给学生。
+
+    action:
+      status    我的绑定状态（学生：指导教师；教师：我的学生 + 待处理申请）
+      request   学生向教师发起指导申请 {teacher}
+      requests  教师收到的待处理申请列表
+      approve   教师接受学生申请 {student}
+      reject    教师拒绝学生申请 {student}
+      unbind    教师解除指导关系 {student}
+      cancel    学生撤回自己的申请 {teacher}
+    """
+    act = (params.get("action") or "status").strip()
+    by = _who(params)
+    if not by:
+        return {"ok": False, "error": "请先登录", "need_login": True}
+    if act == "status":
+        return mentor.status(by)
+    if act == "request":
+        return mentor.request(by, (params.get("teacher") or "").strip())
+    if act == "requests":
+        u = params.get("_user") or {}
+        if u.get("role") != "teacher":
+            return {"ok": False, "error": "仅教师可查看指导申请"}
+        obj = mentor._load()
+        reqs = [r for r in obj.get("requests", [])
+                if r.get("teacher") == by and r.get("status") == "pending"]
+        for r in reqs:
+            su = mentor._user(r.get("student")) or {}
+            r["display"] = su.get("display", "")
+        return {"ok": True, "items": reqs}
+    if act == "approve":
+        return mentor.approve(by, (params.get("student") or "").strip())
+    if act == "reject":
+        return mentor.reject(by, (params.get("student") or "").strip())
+    if act == "unbind":
+        return mentor.unbind(by, (params.get("student") or "").strip())
+    if act == "cancel":
+        return mentor.cancel(by, (params.get("teacher") or "").strip())
+    return {"ok": False, "error": "未知操作 %s" % act}
+
+
 def api_task(params):
     """论文任务档案 —— 多论文隔离的统一入口。
 
@@ -1278,11 +1325,36 @@ def api_task(params):
     tasks.ensure(by)
     if act == "list":
         rows = _decorate_retention(by, tasks.items(by))
+        # 师生协作：把「共享给我」的教师论文合并进列表（标记 shared，只读/参与）
+        u = params.get("_user") or {}
+        for r in rows:
+            r["shared"] = False
+        if u.get("role") == "member":
+            for b in mentor._load().get("bindings", []):
+                if b.get("student") != by:
+                    continue
+                t_owner = b.get("teacher")
+                for r0 in tasks.items(t_owner):
+                    if by in (r0.get("shared_with") or ""):
+                        row = dict(_decorate_retention(t_owner, [r0])[0])
+                        row["shared"] = True
+                        row["owner"] = t_owner
+                        row["owner_display"] = (auth.find(t_owner) or {}).get("display", t_owner)
+                        rows.append(row)
+        elif u.get("role") == "teacher":
+            for r in rows:
+                if r.get("shared_with"):
+                    r["shared_to_students"] = [s for s in r["shared_with"] if s]
         return {"ok": True, "items": rows, "current": tasks.cur(by),
                 "summary": tasks.summary(by)}
     if act == "current":
         return {"ok": True, "task": tasks.get(by), "current": tasks.cur(by)}
     if act == "new":
+        u = params.get("_user") or {}
+        if u.get("role") == "member" and not mentor.teacher_of(by):
+            return {"ok": False, "need_mentor": True,
+                    "error": "学生账户需先绑定指导教师才能创建论文：请到「工作台 → 用户目录」向教师申请指导，"
+                             "教师确认后即可开题。"}
         t = tasks.create(by, {
             "title": (params.get("title") or "").strip()[:160] or "（新论文任务）",
             "input_type": (params.get("input_type") or "direction").strip(),
@@ -1303,6 +1375,26 @@ def api_task(params):
                                     ("title", "target_journal", "status", "note", "score")
                                     if params.get(k) is not None})
         return {"ok": True, "task": row, "items": tasks.items(by)}
+    if act == "share":
+        # 教师把当前论文共享给自己绑定的学生（toggle）；学生可在任务列表里查看与参与
+        u = params.get("_user") or {}
+        if u.get("role") not in ("teacher", "admin"):
+            return {"ok": False, "error": "仅教师（或管理员）可共享论文"}
+        tid = tasks.resolve(by, params.get("id") or params.get("task_id"))
+        row = tasks.get(by, tid)
+        students = mentor.students_of(by)
+        if not students:
+            return {"ok": False, "error": "你还没有绑定的学生：学生向你申请指导并确认后才能共享。"}
+        cur = row.get("shared_with") or []
+        if cur:  # 已共享 → 取消
+            tasks.patch(by, tid, {"shared_with": ""})
+            return {"ok": True, "shared": False, "message": "已取消共享「%s」"
+                    % (row.get("title") or tid)[:30]}
+        tasks.patch(by, tid, {"shared_with": ",".join(students)})
+        return {"ok": True, "shared": True,
+                "shared_to": [(_user_display(s)) for s in students],
+                "message": "已共享给 %d 位学生：%s" % (len(students), "、".join(_user_display(s) for s in students))}
+
     if act == "del":
         return tasks.delete(by, (params.get("id") or params.get("task_id") or "").strip())
     if act == "meta":
@@ -2753,6 +2845,7 @@ API_MAP = {
     "ai_profile": api_ai_profile,
     "ai_recommend": api_ai_recommend,
     "auth": api_auth,
+    "mentor": api_mentor,
     "write": api_write,
     "review": api_review,
     "stats": api_stats,
