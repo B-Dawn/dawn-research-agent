@@ -46,7 +46,7 @@ import ra_matrix
 import ra_journal
 
 _LOCK = threading.Lock()
-_DATA_DIR = os.path.abspath(os.path.join(_HERE, "..", "data"))
+_DATA_DIR = (os.environ.get("POXIAO_DATA_DIR") or os.path.abspath(os.path.join(_HERE, "..", "data")))  # 云沙箱部署时指向项目外持久目录，避免每次发布覆盖运行数据
 _FILE = os.path.join(_DATA_DIR, "agent.json")
 _EMPTY = {"users": {}}
 
