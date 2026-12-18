@@ -2943,8 +2943,10 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     ap = argparse.ArgumentParser(description="科研智能体 Web 服务")
-    ap.add_argument("--port", type=int, default=8787)
-    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int,
+                    default=int(os.environ.get("PORT", "8787") or 8787),
+                    help="默认读 PORT 环境变量（云沙箱注入），否则 8787")
+    ap.add_argument("--host", default=os.environ.get("HOST", "127.0.0.1"))
     ap.add_argument("--no-browser", action="store_true")
     args = ap.parse_args()
 
